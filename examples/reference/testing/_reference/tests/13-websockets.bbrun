@@ -1,0 +1,34 @@
+// 13 - A WebSocket: open it with the resource's credentials, receive, send, close
+//
+// resource.websocket(path) opens wss:// (ws://) at the resource's base URL. Its answer is
+// 101 and its value the open socket; a refused opening is the server's HTTP answer.
+// ws.receive(ms) answers the next message (JSON as an object), or null after ms.
+//
+// Illustrative: it needs a service with a WebSocket (eventsApi in bbrun.yaml; point it at one).
+//
+// Run: bbrun examples/reference/testing/_reference/tests/13-websockets.bbrun -c examples/reference/testing/_reference/bbrun.yaml
+
+goal "A listener gets each order the moment it is placed, and acknowledges it"
+
+authenticate(eventsApi, {"type": "bearer", "token": env("EVENTS_TOKEN", "dev-token")})
+
+step "The listener subscribes" {
+    let ws = eventsApi.websocket("/orders/subscribe", headers({"Sec-WebSocket-Protocol": "orders.v1"}))
+    assert response.status == 101 : "the opening answered ${response.status}: ${response.body}"
+    assert ws.open
+}
+
+step "An order arrives and is acknowledged" {
+    eventsApi.post("/orders", {"sku": "a1", "qty": 1})
+    let m = ws.receive(5000)
+    assert m != null : "no order within 5 s"
+    assert m.type == "order"
+    ws.send({"type": "ack", "id": m.id})
+    assert ws.receive(1000) == null : "nothing more came"
+}
+
+step "The listener leaves" {
+    ws.close()
+    assert ws.open == false
+    assert ws.closeCode == 1000
+}

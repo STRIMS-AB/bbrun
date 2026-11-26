@@ -39,6 +39,14 @@ environments:
       jobsQueue:
         type: queue
 
+      # 12 and 13 need real services: point these at yours
+      assetsApi:
+        baseUrl: "https://assets.example.com/api"
+        timeout: 20s
+
+      eventsApi:
+        baseUrl: "https://events.example.com/api"
+
       mailSender:
         type: email
         from: notifications@example.com

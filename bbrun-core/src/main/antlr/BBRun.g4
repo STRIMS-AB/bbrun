@@ -12,9 +12,16 @@ script
     : statement* EOF
     ;
 
+// One expression alone: what ${...} holds inside a string
+standaloneExpression
+    : expression EOF
+    ;
+
 statement
-    : typedDeclaration
+    : functionDecl
+    | typedDeclaration
     | variableDecl
+    | assignStatement
     | verbRequestStatement
     | mapStatement
     | validateStatement
@@ -34,6 +41,21 @@ statement
     | includeStatement
     | expressionStatement
     | ';'
+    ;
+
+// function name(a, b) { ... return x }: its parameters and its own variables are its own.
+functionDecl
+    : 'function' IDENTIFIER '(' (IDENTIFIER (',' IDENTIFIER)*)? ')' block
+    ;
+
+// x = value, order.status = "paid", order.items[0].qty = 2
+assignStatement
+    : IDENTIFIER assignStep* ASSIGN expression ';'?
+    ;
+
+assignStep
+    : '.' (IDENTIFIER | keyword)
+    | LBRACKET expression RBRACKET
     ;
 
 // A scenario states what it is for, then its flow as named steps.
@@ -87,11 +109,11 @@ validateStatement
     ;
 
 assertStatement
-    : 'assert' expression (':' STRING)? ';'?
+    : 'assert' expression (':' expression)? ';'?
     ;
 
 warnStatement
-    : 'warn' expression (':' STRING)? ';'?
+    : 'warn' expression (':' expression)? ';'?
     ;
 
 printStatement
@@ -168,7 +190,7 @@ keyword
     | 'let' | 'true' | 'false' | 'null'
     | 'is' | 'contains' | 'matches' | 'not' | 'and' | 'or'
     | 'status' | 'header'
-    | 'goal' | 'step' | 'cleanup' | 'include'
+    | 'goal' | 'step' | 'cleanup' | 'include' | 'function'
     ;
 
 // ============================================

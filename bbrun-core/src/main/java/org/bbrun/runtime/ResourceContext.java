@@ -16,6 +16,7 @@ public class ResourceContext implements AutoCloseable {
     private final ResourceManager resourceManager;
     private final Map<String, ResourceHandler> handlers = new LinkedHashMap<>();
     private final Map<String, Map<String, String>> credentials = new HashMap<>();
+    private HostAccess host = HostAccess.OPEN;
 
     public ResourceContext(EnvironmentConfig environment) {
         this(environment, null);
@@ -44,7 +45,11 @@ public class ResourceContext implements AutoCloseable {
 
         DefaultResourceManager defaultMgr = new DefaultResourceManager(iconnDefs);
         if (!iconnDefs.isEmpty()) {
-            defaultMgr.start();
+            try {
+                defaultMgr.start();
+            } catch (dev.iconn.api.MissingLibraryException missing) {
+                throw new org.bbrun.config.MissingLibraryException(missing.getMessage(), missing.artifacts(), missing);
+            }
         }
         this.resourceManager = defaultMgr;
 
@@ -52,11 +57,21 @@ public class ResourceContext implements AutoCloseable {
             environment.resources().forEach((name, def) -> {
                 if (!handlers.containsKey(name)) {
                     Resource res = defaultMgr.get(name);
-                    ResourceHandler handler = new IconnResourceHandler(def, res);
+                    IconnResourceHandler handler = new IconnResourceHandler(def, res);
+                    handler.attachResourceContext(this);
                     handlers.put(name, handler);
                 }
             });
         }
+    }
+
+    /** What scripts run with these resources may see of the machine (mock handler scripts too). */
+    public HostAccess host() {
+        return host;
+    }
+
+    public void setHost(HostAccess host) {
+        this.host = host != null ? host : HostAccess.OPEN;
     }
 
     public ResourceManager getResourceManager() {
@@ -81,21 +96,58 @@ public class ResourceContext implements AutoCloseable {
 
     public ResponseObject invoke(String resourceName, String operation, List<Object> args, Map<String, String> headers) {
         ResourceHandler handler = getHandler(resourceName);
+        if ("websocket".equalsIgnoreCase(operation) && !(handler instanceof IconnResourceHandler)) {
+            throw new ConfigurationException("Resource '" + resourceName + "' cannot open a WebSocket: only an HTTP service can (a resource with a baseUrl)");
+        }
         Map<String, String> sent = new LinkedHashMap<>();
         if (headers != null) sent.putAll(headers);
-        sent.putAll(credentials.getOrDefault(resourceName, Map.of()));
+        // What authenticate(...) set goes to the resource's own origin only, never to an address an answer handed back
+        boolean elsewhere = !args.isEmpty() && args.get(0) instanceof String target
+                && dev.iconn.api.http.HttpResource.isAbsolute(target)
+                && !sameOrigin(handler.getDefinition().baseUrl(), target);
+        if (!elsewhere) sent.putAll(credentials.getOrDefault(resourceName, Map.of()));
+        CallOptions options = CallOptions.NONE;
+        boolean binaryOnTheWire = handler instanceof IconnResourceHandler;
         List<Object> plain = new ArrayList<>(args.size());
         for (Object arg : args) {
             if (arg instanceof RequestHeaders h) {
                 sent.putAll(h.values());
+            } else if (arg instanceof CallOptions o) {
+                options = options.with(o);
             } else if (arg instanceof RequestBody b) {
                 if (b.contentType() != null) sent.put("Content-Type", b.contentType());
                 plain.add(b.content());
+            } else if (arg instanceof BinaryBody b) {
+                if (b.contentType() != null) sent.put("Content-Type", b.contentType());
+                // A mock reads the bytes as base64 text; a real service gets them as they are
+                plain.add(binaryOnTheWire ? b : b.base64());
             } else {
                 plain.add(arg);
             }
         }
-        return handler.execute(operation, plain, sent.isEmpty() ? null : sent);
+        return handler.execute(operation, plain, sent.isEmpty() ? null : sent, options);
+    }
+
+    /** True when {@code target} (an absolute URL) is on the origin of {@code baseUrl}: scheme, host and port. */
+    static boolean sameOrigin(String baseUrl, String target) {
+        if (baseUrl == null) return false;
+        try {
+            java.net.URI base = java.net.URI.create(baseUrl.trim());
+            java.net.URI to = java.net.URI.create(target.trim());
+            if (base.getHost() == null || to.getHost() == null) return false;
+            return secure(base) == secure(to) && base.getHost().equalsIgnoreCase(to.getHost()) && port(base) == port(to);
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+    }
+
+    private static boolean secure(java.net.URI u) {
+        String s = u.getScheme() == null ? "" : u.getScheme().toLowerCase(Locale.ROOT);
+        return s.equals("https") || s.equals("wss");
+    }
+
+    private static int port(java.net.URI u) {
+        return u.getPort() >= 0 ? u.getPort() : (secure(u) ? 443 : 80);
     }
 
     /**
@@ -164,8 +216,73 @@ public class ResourceContext implements AutoCloseable {
         return Map.copyOf(handlers);
     }
 
+    // ---------------------------------------------------------------
+    // Transactions: one per database, for a run that keeps them
+    // ---------------------------------------------------------------
+
+    private boolean oneTransactionPerDatabase;
+    /** The databases this run wrote or read in a transaction, in the order it first used them. */
+    private final List<IconnResourceHandler> transactions = new ArrayList<>();
+
+    /**
+     * Runs every statement of this run on one connection per database, in a transaction that
+     * {@link #finishTransactions} commits when the run succeeds and rolls back when it fails.
+     * Without it, each statement commits as it runs.
+     */
+    public void keepOneTransactionPerDatabase() {
+        this.oneTransactionPerDatabase = true;
+    }
+
+    public boolean keepsOneTransactionPerDatabase() {
+        return oneTransactionPerDatabase;
+    }
+
+    void enlist(IconnResourceHandler database) {
+        transactions.add(database);
+    }
+
+    /**
+     * Ends the run's transactions: commits each database, in the order the run first used them,
+     * when the run succeeded; rolls them all back when it failed. The commits are not one
+     * atomic step: when one fails, the databases after it are rolled back, those before it stay
+     * committed, and the result is a failure that names both.
+     */
+    public org.bbrun.interpreter.ExecutionResult finishTransactions(org.bbrun.interpreter.ExecutionResult result) {
+        if (transactions.isEmpty()) return result;
+        try {
+            if (!result.isSuccess()) {
+                transactions.forEach(IconnResourceHandler::rollbackAndRelease);
+                return result;
+            }
+            List<String> committed = new ArrayList<>();
+            for (int i = 0; i < transactions.size(); i++) {
+                IconnResourceHandler database = transactions.get(i);
+                try {
+                    database.commit();
+                    database.release();
+                    committed.add(database.getDefinition().name());
+                } catch (java.sql.SQLException e) {
+                    for (int j = i; j < transactions.size(); j++) {
+                        transactions.get(j).rollbackAndRelease();
+                    }
+                    String names = transactions.subList(i, transactions.size()).stream()
+                            .map(h -> h.getDefinition().name()).toList().toString();
+                    return result.asFailureWithoutResult("The commit of " + database.getDefinition().name()
+                            + " failed: " + e.getMessage() + ". Rolled back: " + names
+                            + (committed.isEmpty() ? "" : "; already committed: " + committed));
+                }
+            }
+            return result;
+        } finally {
+            transactions.clear();
+        }
+    }
+
     @Override
     public void close() {
+        // A run that ended without finishing its transactions (an error in the host) keeps nothing
+        transactions.forEach(IconnResourceHandler::rollbackAndRelease);
+        transactions.clear();
         if (resourceManager != null) {
             resourceManager.close();
         }

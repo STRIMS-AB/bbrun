@@ -11,13 +11,15 @@ import dev.iconn.api.file.FileResource;
 import dev.iconn.api.http.HttpRequest;
 import dev.iconn.api.http.HttpResponse;
 import dev.iconn.api.http.HttpResource;
+import dev.iconn.api.http.WebSocketRefusedException;
+import dev.iconn.api.http.WebSocketSession;
 import dev.iconn.api.queue.QueueResource;
 
 import java.sql.Connection;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
-import java.sql.Statement;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -25,11 +27,13 @@ import java.util.concurrent.atomic.AtomicLong;
  * Universal bridge handler that dispatches operations from BBRun's execution model
  * directly to iconn's {@link Resource} implementations.
  */
-public class IconnResourceHandler implements ResourceHandler {
+public class IconnResourceHandler implements ResourceHandler, ResourceContextAware {
 
     private final ResourceDefinition definition;
     private final Resource resource;
     private final AtomicLong emailIdCounter = new AtomicLong();
+    private ResourceContext context;
+    private Connection runConnection;
 
     public IconnResourceHandler(ResourceDefinition definition, Resource resource) {
         this.definition = definition;
@@ -47,6 +51,19 @@ public class IconnResourceHandler implements ResourceHandler {
 
     @Override
     public ResponseObject execute(String operation, List<Object> args, Map<String, String> customHeaders) {
+        return execute(operation, args, customHeaders, CallOptions.NONE);
+    }
+
+    @Override
+    public ResponseObject execute(String operation, List<Object> args, Map<String, String> customHeaders, CallOptions options) {
+        if (resource instanceof HttpResource http && !(resource instanceof FileResource || resource instanceof QueueResource
+                || resource instanceof EmailResource || resource instanceof DatabaseResource)) {
+            return executeHttp(http, operation, args, customHeaders, options != null ? options : CallOptions.NONE);
+        }
+        // Bytes mean something on an HTTP wire only: other resources read them as base64 text
+        List<Object> plain = new ArrayList<>(args.size());
+        for (Object arg : args) plain.add(arg instanceof BinaryBody b ? b.base64() : arg);
+        args = plain;
         if (resource instanceof FileResource file) {
             return executeFile(file, operation, args);
         } else if (resource instanceof QueueResource queue) {
@@ -55,8 +72,6 @@ public class IconnResourceHandler implements ResourceHandler {
             return executeEmail(email, operation, args);
         } else if (resource instanceof DatabaseResource db) {
             return executeDatabase(db, operation, args);
-        } else if (resource instanceof HttpResource http) {
-            return executeHttp(http, operation, args, customHeaders);
         }
         throw new RuntimeException("Unsupported resource type: " + (resource != null ? resource.getClass().getName() : "null"));
     }
@@ -178,77 +193,209 @@ public class IconnResourceHandler implements ResourceHandler {
         if (sql == null || sql.isBlank()) {
             throw new RuntimeException("sql resource: '" + operation + "' expects a SQL string");
         }
+        List<?> parameters = parameters(args);
 
-        String trimmed = sql.trim();
-        String firstWord = trimmed.split("\\s+")[0].toUpperCase(Locale.ROOT);
-        boolean isSelect = "SELECT".equals(firstWord);
-
-        if ("query".equals(op) && !isSelect) {
-            throw new RuntimeException("sql resource: 'query' expects a SELECT statement");
+        // Refused before it runs: a statement that changes rows never runs as a query, nor a select as a change
+        String firstWord = sql.trim().split("\\s+")[0].toUpperCase(Locale.ROOT);
+        boolean answersRows = ANSWERS_ROWS.contains(firstWord);
+        boolean returning = RETURNING.matcher(sql).find();
+        if ("query".equals(op) && CHANGES_ROWS.contains(firstWord) && !returning) {
+            throw new RuntimeException("sql resource: 'query' answers rows, and this statement (" + firstWord
+                    + ") changes them: use execute");
         }
-        if ("execute".equals(op) && isSelect) {
-            throw new RuntimeException("sql resource: 'execute' expects INSERT/UPDATE/DELETE/CREATE, got SELECT");
+        if ("execute".equals(op) && answersRows) {
+            throw new RuntimeException("sql resource: 'execute' changes rows, and a " + firstWord
+                    + " answers them: use query");
         }
 
-        try (Connection conn = db.connection();
-             Statement stmt = conn.createStatement()) {
-            if (isSelect) {
-                try (ResultSet rs = stmt.executeQuery(sql)) {
-                    ResultSetMetaData meta = rs.getMetaData();
-                    int cols = meta.getColumnCount();
-                    List<Map<String, Object>> rows = new ArrayList<>();
-                    while (rs.next()) {
-                        Map<String, Object> row = new LinkedHashMap<>();
-                        for (int i = 1; i <= cols; i++) {
-                            String label = meta.getColumnLabel(i);
-                            Object val = rs.getObject(i);
-                            row.put(label, val);
-                            if (!label.toLowerCase(Locale.ROOT).equals(label)) {
-                                row.put(label.toLowerCase(Locale.ROOT), val);
-                            }
-                        }
-                        rows.add(row);
-                    }
-                    return new ResponseObject(200, Map.of("Content-Type", "application/json"), rows,
-                            System.currentTimeMillis() - start);
+        Connection runs = null;
+        Connection own = null;
+        try {
+            runs = runConnection(db);
+            Connection conn = runs != null ? runs : (own = db.connection());
+            try (PreparedStatement stmt = conn.prepareStatement(sql)) {
+                for (int i = 0; i < parameters.size(); i++) {
+                    bind(stmt, i + 1, parameters.get(i));
                 }
-            } else {
-                int affected = stmt.executeUpdate(sql);
-                Map<String, Object> res = Map.of("affectedRows", affected);
-                return new ResponseObject(200, Map.of("Content-Type", "application/json"), res,
-                        System.currentTimeMillis() - start);
+                boolean rows = stmt.execute();
+                Map<String, String> headers = Map.of("Content-Type", "application/json");
+                if ("query".equals(op)) {
+                    if (!rows) {
+                        throw new RuntimeException("sql resource: 'query' answers rows, and this statement answered none: use execute");
+                    }
+                    try (ResultSet rs = stmt.getResultSet()) {
+                        return new ResponseObject(200, headers, rows(rs), System.currentTimeMillis() - start);
+                    }
+                }
+                if (rows) {
+                    throw new RuntimeException("sql resource: 'execute' changes rows, and this statement answered rows: use query");
+                }
+                Map<String, Object> res = Map.of("affectedRows", stmt.getUpdateCount());
+                return new ResponseObject(200, headers, res, System.currentTimeMillis() - start);
             }
         } catch (SQLException e) {
             String msg = e.getMessage() != null ? e.getMessage() : "";
             if (msg.toLowerCase(Locale.ROOT).contains("not found")) {
                 throw new RuntimeException("sql resource: unknown table in query: " + msg, e);
             }
-            throw new RuntimeException("sql resource error: " + msg, e);
+            // A pool that could not connect says it timed out; why it could not is in its cause
+            Throwable cause = e;
+            while (cause.getCause() != null && cause.getCause() != cause) cause = cause.getCause();
+            String why = cause != e && cause.getMessage() != null ? " (" + cause.getMessage().lines().findFirst().orElse("") + ")" : "";
+            throw new RuntimeException("sql resource error on " + definition.name() + ": " + msg + why, e);
+        } finally {
+            if (own != null) {
+                try { own.close(); } catch (SQLException ignored) { }
+            }
         }
     }
 
-    private ResponseObject executeHttp(HttpResource http, String operation, List<Object> args, Map<String, String> customHeaders) {
-        String normalizedVerb = operation.toUpperCase(Locale.ROOT);
+    private static final Set<String> ANSWERS_ROWS = Set.of("SELECT", "VALUES", "SHOW", "DESCRIBE", "DESC", "EXPLAIN", "TABLE");
+    private static final Set<String> CHANGES_ROWS = Set.of("INSERT", "UPDATE", "DELETE", "MERGE", "UPSERT", "REPLACE",
+            "CREATE", "DROP", "ALTER", "TRUNCATE", "GRANT", "REVOKE");
+    /** A change that answers rows: INSERT … RETURNING (PostgreSQL, MariaDB, Oracle 23), OUTPUT (SQL Server). */
+    private static final java.util.regex.Pattern RETURNING =
+            java.util.regex.Pattern.compile("(?i)\\b(returning|output)\\b");
+
+    /** The values of the statement's ? marks: a list after the SQL, {@code db.query("… where id = ?", [id])}. */
+    private static List<?> parameters(List<Object> args) {
+        if (args.size() < 2 || args.get(1) == null) return List.of();
+        if (args.get(1) instanceof List<?> values) return values;
+        throw new RuntimeException("sql resource: the values of the statement's ? marks are a list, like [id, total]");
+    }
+
+    private static void bind(PreparedStatement stmt, int index, Object value) throws SQLException {
+        if (value == null) {
+            stmt.setNull(index, java.sql.Types.NULL);
+        } else if (value instanceof Map<?, ?> || value instanceof List<?>) {
+            stmt.setString(index, JSON.toJSONString(value));   // a JSON column, or a value kept as text
+        } else if (value instanceof Double d && d == Math.rint(d) && !d.isInfinite() && Math.abs(d) < 1e15) {
+            stmt.setLong(index, d.longValue());
+        } else {
+            stmt.setObject(index, value);
+        }
+    }
+
+    /** The rows, each a map by column; a column is also there in lower case, as databases differ in case. */
+    private static List<Map<String, Object>> rows(ResultSet rs) throws SQLException {
+        ResultSetMetaData meta = rs.getMetaData();
+        int cols = meta.getColumnCount();
+        List<Map<String, Object>> rows = new ArrayList<>();
+        while (rs.next()) {
+            Map<String, Object> row = new LinkedHashMap<>();
+            for (int i = 1; i <= cols; i++) {
+                String label = meta.getColumnLabel(i);
+                Object val = plain(rs.getObject(i));
+                row.put(label, val);
+                if (!label.toLowerCase(Locale.ROOT).equals(label)) {
+                    row.put(label.toLowerCase(Locale.ROOT), val);
+                }
+            }
+            rows.add(row);
+        }
+        return rows;
+    }
+
+    /** A value a script can compare and send on: numbers, text, booleans, and dates as ISO text. */
+    private static Object plain(Object value) throws SQLException {
+        if (value == null || value instanceof String || value instanceof Number || value instanceof Boolean) return value;
+        if (value instanceof java.sql.Timestamp t) return t.toLocalDateTime().format(java.time.format.DateTimeFormatter.ISO_LOCAL_DATE_TIME);
+        if (value instanceof java.sql.Date d) return d.toLocalDate().toString();
+        if (value instanceof java.sql.Time t) return t.toLocalTime().format(java.time.format.DateTimeFormatter.ISO_LOCAL_TIME);
+        if (value instanceof java.time.temporal.TemporalAccessor t) return value.toString();
+        if (value instanceof java.sql.Clob c) return c.getSubString(1, (int) c.length());
+        if (value instanceof byte[] b) return Base64.getEncoder().encodeToString(b);
+        if (value instanceof java.sql.Array a) {
+            List<Object> items = new ArrayList<>();
+            for (Object item : (Object[]) a.getArray()) items.add(plain(item));
+            return items;
+        }
+        // UUID, JSON and the like: as the database writes them
+        return String.valueOf(value);
+    }
+
+    // ---------------------------------------------------------------
+    // One transaction per database for a run that keeps them (a script run as a function)
+    // ---------------------------------------------------------------
+
+    /** The run's own connection to this database, opened in a transaction on first use; null when each statement commits by itself. */
+    private Connection runConnection(DatabaseResource db) throws SQLException {
+        if (context == null || !context.keepsOneTransactionPerDatabase()) return null;
+        if (runConnection == null) {
+            Connection opened = db.connection();
+            opened.setAutoCommit(false);
+            runConnection = opened;
+            context.enlist(this);
+        }
+        return runConnection;
+    }
+
+    /** Makes what this run wrote to the database permanent. */
+    void commit() throws SQLException {
+        if (runConnection != null) runConnection.commit();
+    }
+
+    /** Undoes what this run wrote to the database, and gives its connection back. */
+    void rollbackAndRelease() {
+        if (runConnection == null) return;
+        try {
+            runConnection.rollback();
+        } catch (SQLException ignored) {
+            // the connection is given back below; the pool drops one that is broken
+        }
+        release();
+    }
+
+    /** Gives the run's connection back to the pool. */
+    void release() {
+        if (runConnection == null) return;
+        try {
+            runConnection.setAutoCommit(true);
+        } catch (SQLException ignored) {
+            // as above
+        }
+        try {
+            runConnection.close();
+        } catch (SQLException ignored) {
+            // as above
+        }
+        runConnection = null;
+    }
+
+    @Override
+    public void attachResourceContext(ResourceContext context) {
+        this.context = context;
+    }
+
+    private ResponseObject executeHttp(HttpResource http, String operation, List<Object> args, Map<String, String> customHeaders,
+                                       CallOptions options) {
         String path = argString(args, 0);
         if (path.startsWith("#")) {
             path = path.substring(1);
         }
-        if (!path.startsWith("/")) {
+        if (!path.startsWith("/") && !HttpResource.isAbsolute(path)) {
             path = "/" + path;
         }
-
-        Object body = args.size() > 1 ? args.get(1) : null;
-        String jsonBody = null;
-        if (body != null) {
-            jsonBody = (body instanceof String s) ? s : JSON.toJSONString(body);
+        if ("websocket".equalsIgnoreCase(operation)) {
+            return openWebSocket(http, path, customHeaders, options);
         }
+        String normalizedVerb = operation.toUpperCase(Locale.ROOT);
 
         HttpRequest.Builder builder = HttpRequest.builder()
                 .method(normalizedVerb)
                 .path(path)
-                .body(jsonBody);
+                .timeout(options.timeout());
 
-        builder.header("Content-Type", "application/json");
+        Object body = args.size() > 1 ? args.get(1) : null;
+        if (body instanceof BinaryBody bytes) {
+            builder.bytes(bytes.bytes());
+            builder.header("Content-Type", bytes.contentType() != null ? bytes.contentType() : "application/octet-stream");
+        } else {
+            if (body != null) {
+                builder.body(body instanceof String s ? s : JSON.toJSONString(body));
+            }
+            builder.header("Content-Type", "application/json");
+        }
         builder.header("Accept", "application/json");
 
         if (customHeaders != null) {
@@ -256,11 +403,40 @@ public class IconnResourceHandler implements ResourceHandler {
         }
 
         long start = System.currentTimeMillis();
-        HttpResponse resp = http.send(builder.build());
+        HttpResponse resp;
+        try {
+            resp = http.send(builder.build());
+        } catch (dev.iconn.api.ResourceException e) {
+            if (e.getCause() instanceof java.net.http.HttpTimeoutException) {
+                throw new RuntimeException(definition.name() + "." + operation + " " + path + ": " + e.getCause().getMessage()
+                        + " (a longer wait: timeout in the resource's configuration, or timeout(ms) on the call)", e);
+            }
+            throw e;
+        }
         long duration = System.currentTimeMillis() - start;
 
         Object parsedBody = parseBody(resp.body());
-        return new ResponseObject(resp.statusCode(), resp.headers(), parsedBody, duration);
+        return new ResponseObject(resp.statusCode(), resp.headers(), parsedBody, duration, resp.bytes(), resp.headerValues());
+    }
+
+    /**
+     * {@code resource.websocket(path)}: opens a WebSocket with the call's headers (credentials
+     * included). The answer is 101 with the open socket as its body; a refused opening is the
+     * server's HTTP answer (403, 426...), with its body.
+     */
+    private ResponseObject openWebSocket(HttpResource http, String path, Map<String, String> customHeaders, CallOptions options) {
+        long start = System.currentTimeMillis();
+        try {
+            WebSocketSession session = http.openWebSocket(path, customHeaders != null ? customHeaders : Map.of(), options.timeout());
+            return new ResponseObject(101, Map.of(), new WebSocketConnection(definition.name(), path, session),
+                    System.currentTimeMillis() - start);
+        } catch (WebSocketRefusedException refused) {
+            HttpResponse resp = refused.response();
+            return new ResponseObject(resp.statusCode(), resp.headers(), parseBody(resp.body()),
+                    System.currentTimeMillis() - start, resp.bytes(), resp.headerValues());
+        } catch (UnsupportedOperationException e) {
+            throw new RuntimeException("Resource '" + definition.name() + "' cannot open a WebSocket: " + e.getMessage(), e);
+        }
     }
 
     private static String argString(List<Object> args, int index) {

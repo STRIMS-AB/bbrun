@@ -32,6 +32,8 @@ mkdir -p build/native
 # four WARNING lines on every run: the image is built with that access allowed, so the
 # executable prints only what bbrun prints.
 #
+# Every charset is compiled in: a database answers in its own (SQL Server in Cp1252, say).
+#
 # Only what the command runs is compiled in: the ANTLR tool and its libraries, which the
 # grammar build puts on the classpath, are left out
 CLASSPATH=""
@@ -47,9 +49,14 @@ done
     -o build/native/bbrun \
     -H:+ReportExceptionStackTraces \
     -march=compatibility \
+    -H:+AddAllCharsets \
     -J--sun-misc-unsafe-memory-access=allow \
     --exclude-config '.*fastjson2.*' 'META-INF/native-image/.*' \
     org.bbrun.cli.Main
+
+# bbrun's own jars beside it: a project that adds libraries runs on Java with them
+rm -rf build/native/lib
+cp -R "$LIB" build/native/lib
 
 ls -lh build/native/bbrun
 build/native/bbrun --version
@@ -67,5 +74,10 @@ if [ "$1" = "--check" ]; then
     grep -q '"isSuccess":true' build/native/result.json || { echo "--json did not print a result" >&2; exit 1; }
     [ ! -s build/native/result.err ] || { echo "--json wrote to stderr:" >&2; cat build/native/result.err >&2; exit 1; }
     "$B" load examples/quickstart/checkout.bbrun -u 2 -i 20 --no-color > /dev/null
+    # A project that adds libraries is handed to Java, with bbrun's jars from lib/
+    rm -rf build/native/handover && cp -R examples/quickstart build/native/handover && mkdir build/native/handover/extra
+    printf 'libraries: [extra/]\n' | cat - examples/quickstart/bbrun.yaml > build/native/handover/bbrun.yaml
+    (cd build/native/handover && "$B" checkout.bbrun --no-color -q) || { echo "the run handed to Java failed" >&2; exit 1; }
+    (cd build/native/handover && "$B" libraries) | grep -q "extra/" || { echo "bbrun libraries did not list extra/" >&2; exit 1; }
     echo "native check passed"
 fi

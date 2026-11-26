@@ -39,6 +39,7 @@ public class LoadTestRunner {
     private final LongAdder failed = new LongAdder();
     private final LongAdder totalRequests = new LongAdder();
     private final LongAdder latencySumMs = new LongAdder();
+    private final ConcurrentLinkedQueue<org.bbrun.interpreter.Call> calls = new ConcurrentLinkedQueue<>();
 
     private volatile long startNanos = System.nanoTime();
     private volatile boolean stop;
@@ -54,6 +55,7 @@ public class LoadTestRunner {
      */
     public LoadTestReport run() {
         samples.clear();
+        calls.clear();
         synchronized (recent) {
             recent.clear();
         }
@@ -91,7 +93,7 @@ public class LoadTestRunner {
         long elapsedMs = (System.nanoTime() - startNanos) / 1_000_000;
         List<LoadSample> all = new ArrayList<>(samples);
         all.sort(Comparator.comparingLong(LoadSample::epochMillis));
-        return LoadTestReport.fromSamples(elapsedMs, config.users(), all);
+        return LoadTestReport.fromSamples(elapsedMs, config.users(), all, CallStats.of(new ArrayList<>(calls)));
     }
 
     /**
@@ -138,6 +140,7 @@ public class LoadTestRunner {
             try {
                 ExecutionResult result = engine.execute(config.script());
                 long latency = (System.nanoTime() - begin) / 1_000_000;
+                calls.addAll(result.calls());
                 record(new LoadSample(System.currentTimeMillis(), latency, result.isSuccess(),
                         result.requestCount(), result.isSuccess() ? null : result.errorMessage()));
             } catch (Exception e) {

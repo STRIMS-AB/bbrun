@@ -16,6 +16,28 @@ public class ScriptParser {
         return parse(content);
     }
 
+    /** One expression, as {@code ${...}} holds it inside a string. */
+    public static org.bbrun.ast.ExpressionNode parseExpression(String text) {
+        BBRunLexer lexer = new BBRunLexer(CharStreams.fromString(text));
+        BBRunParser parser = new BBRunParser(new CommonTokenStream(lexer));
+        List<String> errors = new ArrayList<>();
+        BaseErrorListener errorListener = new BaseErrorListener() {
+            @Override
+            public void syntaxError(Recognizer<?, ?> recognizer, Object offendingSymbol, int line, int charPositionInLine, String msg, RecognitionException e) {
+                errors.add(msg);
+            }
+        };
+        lexer.removeErrorListeners();
+        lexer.addErrorListener(errorListener);
+        parser.removeErrorListeners();
+        parser.addErrorListener(errorListener);
+        BBRunParser.StandaloneExpressionContext tree = parser.standaloneExpression();
+        if (!errors.isEmpty()) {
+            throw new RuntimeException("${" + text + "}: " + String.join("; ", errors));
+        }
+        return (org.bbrun.ast.ExpressionNode) new AstBuilder().visit(tree.expression());
+    }
+
     public static ScriptNode parse(String scriptContent) {
         CharStream stream = CharStreams.fromString(scriptContent);
         BBRunLexer lexer = new BBRunLexer(stream);

@@ -1,0 +1,50 @@
+// 12 - Files as bytes, waiting longer, following an address an answer hands back
+//
+// bytes(path) sends a file exactly as it is (an image, a PDF); an answer keeps its bytes:
+// response.size, response.sha256, response.bytes (base64). timeout(ms) lets one call wait
+// longer than the resource's timeout (15 s, or `timeout:` in bbrun.yaml). A call's path may be
+// a whole https:// address; the resource's credentials go only to its own origin.
+//
+// Illustrative: it needs a file service that stores what it is given (assetsApi in
+// bbrun.yaml; point it at one). The mock resources of 08 cannot hold bytes.
+//
+// Run: bbrun examples/reference/testing/_reference/tests/12-bytes-timeouts-and-addresses.bbrun -c examples/reference/testing/_reference/bbrun.yaml
+
+goal "A logo goes up as its bytes and comes back the same, from the address the service gives"
+
+let logo = bytes("fixtures/dot.png")            // image/png, from the extension
+assert logo.size == 73
+
+step "The logo goes up as its bytes" {
+    assetsApi.put("/files/logo.png", logo)
+    assert response.status == 201 or response.status == 200
+    cleanup {
+        assetsApi.delete("/files/logo.png")
+    }
+}
+
+step "It comes back the same, by its hash" {
+    assetsApi.get("/files/logo.png", headers({"Accept": "image/png"}))
+    assert response.status == 200
+    assert response.headers["content-type"] == "image/png"
+    assert response.size == logo.size
+    assert response.sha256 == logo.sha256
+    // what came back can go on again
+    assetsApi.put("/files/copy.png", base64Bytes(response.bytes, "image/png"))
+    cleanup {
+        assetsApi.delete("/files/copy.png")
+    }
+}
+
+step "The address the service gives is followed as it is" {
+    assetsApi.get("/files/logo.png/info")
+    let address = response.body.publicUrl      // e.g. https://cdn.example.com/files/logo.png
+    assetsApi.get(address)                     // on another origin: sent without the credentials
+    assert response.sha256 == logo.sha256
+}
+
+step "A long poll waits longer than the default 15 s" {
+    assetsApi.get("/events?waitSeconds=25", timeout(30000))
+    assert response.status == 200
+    assert response.headerValues["set-cookie"].length >= 0 : "every value of a header, as a list"
+}

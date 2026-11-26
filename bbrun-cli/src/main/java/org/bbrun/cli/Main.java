@@ -29,11 +29,13 @@ import java.util.concurrent.atomic.AtomicReference;
         version = "bbrun 1.0.0",
         description = "BBRun - Scripting language for testing & integration with resource abstractions and DRef validation",
         subcommands = {
+                InitCommand.class,
                 Main.RunCommand.class,
                 Main.ValidateCommand.class,
                 Main.EnvsCommand.class,
                 Main.ModelsCommand.class,
-                Main.LoadCommand.class
+                Main.LoadCommand.class,
+                Main.LibrariesCommand.class
         }
 )
 public class Main implements Callable<Integer> {
@@ -127,6 +129,8 @@ public class Main implements Callable<Integer> {
 
             Path resolvedConfig = findConfig(configPath, files.get(0));
             BBRunConfig cfg = ConfigLoader.loadOrDefaults(resolvedConfig);
+            Integer handedOver = withLibraries(cfg);
+            if (handedOver != null) return handedOver;
             String targetEnv = (environment != null && !environment.isBlank())
                     ? environment
                     : cfg.defaultEnvironment();
@@ -159,7 +163,7 @@ public class Main implements Callable<Integer> {
                     if (logs != null) log = org.bbrun.interpreter.FileLog.in(logs, String.valueOf(file.getFileName()));
                     result = bbrun.execute(file, log != null ? org.bbrun.interpreter.ScriptOutput.both(console, log) : console);
                 } catch (Exception e) {
-                    result = ExecutionResult.failure(0, 0, 0, java.util.List.of(), 0, e.getMessage());
+                    result = ExecutionResult.failure(0, 0, 0, java.util.List.of(), 0, withLibraryHint(e));
                 } finally {
                     if (log != null) {
                         try { log.close(); } catch (java.io.IOException ignored) { }
@@ -260,7 +264,12 @@ public class Main implements Callable<Integer> {
                 boolean isDefault = env.name().equals(cfg.defaultEnvironment());
                 System.out.println("\n  • " + env.name() + (isDefault ? " [DEFAULT]" : ""));
                 for (ResourceDefinition res : env.resources().values()) {
-                    String baseUrl = res.baseUrl() != null ? " -> " + res.baseUrl() : "";
+                    String baseUrl = res.baseUrl() != null ? " -> " + res.baseUrl()
+                            : res.isReal() ? " -> " + res.connection().get("engine")
+                                    + (res.connection().get("host") != null ? " " + res.connection().get("host") : "")
+                                    + (res.connection().get("port") != null ? ":" + res.connection().get("port") : "")
+                                    + (res.connection().get("database") != null ? "/" + res.connection().get("database") : "")
+                            : "";
                     System.out.println("      - " + res.name() + " (" + res.resolvedType() + ")" + baseUrl);
                     if (res.auth() != null && !"none".equals(res.auth().type())) {
                         System.out.println("        auth: " + res.auth().type());
@@ -334,6 +343,9 @@ public class Main implements Callable<Integer> {
         @Option(names = { "-v", "--verbose" }, description = "Verbose output")
         boolean verbose;
 
+        @Option(names = { "-o", "--out" }, description = "Also write the result as JSON to this file, to compare runs: the summary and each call's times")
+        Path out;
+
         @Spec
         CommandSpec spec;
 
@@ -367,9 +379,12 @@ public class Main implements Callable<Integer> {
 
             // As for a run: the config next to the script (or above it) when the current folder has none
             Path resolvedConfig = findConfig(configPath, script);
+            BBRunConfig loaded = ConfigLoader.loadOrDefaults(resolvedConfig);
+            Integer handedOver = withLibraries(loaded);
+            if (handedOver != null) return handedOver;
             String targetEnv = (environment != null && !environment.isBlank())
                     ? environment
-                    : (resolvedConfig != null ? ConfigLoader.loadOrDefaults(resolvedConfig).defaultEnvironment() : null);
+                    : (resolvedConfig != null ? loaded.defaultEnvironment() : null);
 
             BBRun bbrun = BBRun.builder()
                     .withConfigFile(resolvedConfig)
@@ -408,6 +423,11 @@ public class Main implements Callable<Integer> {
 
             LoadTestReport report = reportRef.get();
             reporter.printSummary(report);
+            if (out != null) {
+                Files.writeString(out, com.alibaba.fastjson2.JSON.toJSONString(LoadTestReporter.reportJson(report, config),
+                        com.alibaba.fastjson2.JSONWriter.Feature.PrettyFormat) + "\n");
+                System.out.println("  Written to " + out);
+            }
             return report.failed() > report.total() * 0.05 ? 1 : 0;
         }
 
@@ -452,8 +472,75 @@ public class Main implements Callable<Integer> {
         return null;
     }
 
+    /** The command line as given: what the native executable hands to Java when a project adds libraries. */
+    private static String[] commandLine = new String[0];
+
     public static void main(String[] args) {
+        commandLine = args.clone();
         int exitCode = new CommandLine(new Main()).execute(args);
         System.exit(exitCode);
+    }
+
+    /**
+     * Adds the project's libraries ({@code libraries} in bbrun.yaml) to the run: on Java, on the
+     * context class loader, where iconn looks for connectors and drivers. The native executable
+     * cannot load a jar, so it runs the same command on Java instead.
+     *
+     * @return null to go on in this process; else the exit status of the run on Java
+     */
+    static Integer withLibraries(BBRunConfig config) {
+        if (config.libraries().isEmpty()) return null;
+        if (JavaHandover.inNativeExecutable()) return JavaHandover.run(commandLine);
+        try {
+            Thread.currentThread().setContextClassLoader(Libraries.classLoader(Libraries.jars(config)));
+            return null;
+        } catch (java.io.IOException | IllegalArgumentException e) {
+            System.err.println("✖ " + e.getMessage());
+            return 1;
+        }
+    }
+
+    /** A failure's message, and for a missing library how a project adds it. */
+    static String withLibraryHint(Throwable error) {
+        for (Throwable t = error; t != null; t = t.getCause()) {
+            if (t instanceof org.bbrun.config.MissingLibraryException missing) {
+                return missing.getMessage() + ". Add it to bbrun.yaml, with the version you use: libraries: ["
+                        + missing.artifacts().get(0) + ":<version>]";
+            }
+        }
+        return error.getMessage();
+    }
+
+    @Command(name = "libraries", description = "List the libraries bbrun.yaml adds (libraries: Maven coordinates, jars, folders of jars), fetching what is missing")
+    public static class LibrariesCommand implements Callable<Integer> {
+        @Option(names = { "-c", "--config" }, description = "Configuration file path")
+        Path configPath;
+
+        @Option(names = { "--no-color" }, description = "Accepted for consistency; this command prints no colours")
+        boolean noColor;
+
+        @Override
+        public Integer call() {
+            Path resolved = findConfig(configPath);
+            BBRunConfig cfg = ConfigLoader.loadOrDefaults(resolved);
+            if (cfg.libraries().isEmpty()) {
+                System.out.println("No libraries: " + (resolved != null ? resolved : "no bbrun.yaml") + " names none");
+                return 0;
+            }
+            if (JavaHandover.inNativeExecutable()) return JavaHandover.run(commandLine);
+            try {
+                Map<String, java.util.List<Path>> byEntry = Libraries.jarsByEntry(cfg);
+                System.out.println("Libraries of " + resolved + " (" + byEntry.size() + "):");
+                byEntry.forEach((entry, jars) -> {
+                    System.out.println("\n  • " + entry);
+                    jars.forEach(jar -> System.out.println("      " + jar));
+                });
+                System.out.println();
+                return 0;
+            } catch (java.io.IOException | IllegalArgumentException e) {
+                System.err.println("✖ " + e.getMessage());
+                return 1;
+            }
+        }
     }
 }

@@ -43,4 +43,9 @@ public class HttpResourceHandler implements ResourceHandler {
     public ResponseObject execute(String operation, List<Object> args, Map<String, String> customHeaders) {
         return getDelegate().execute(operation, args, customHeaders);
     }
+
+    @Override
+    public ResponseObject execute(String operation, List<Object> args, Map<String, String> customHeaders, CallOptions options) {
+        return getDelegate().execute(operation, args, customHeaders, options);
+    }
 }

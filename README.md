@@ -141,11 +141,24 @@ Object order = result.value();          // maps, lists and plain values, ready t
 | --- | --- | --- |
 | HTTP API | `baseUrl: "https://…"`, with bearer, basic, API key or OAuth2 credentials | `get` `post` `put` `patch` `delete` |
 | Mock | `type: mock`, routes in `mocks/<name>.yaml` | those of what it stands for |
-| Database | `type: sql` | `query` `execute` |
+| Database | `type: sql`, with `engine: postgresql` (or `sqlserver`, `h2`; `mysql`, `mariadb`, `oracle` with their driver in `libraries`), `host`, `port`, `database`; without an engine, an embedded database made from `data` | `query` `execute`, values through `?` |
 | Queue | `type: queue` | `send` `receive` `peek` |
 | Email | `type: email` | `send` `outbox` |
 | Files | `type: file` | `get` `put` `list` `delete` |
 | A service of the host | Java: `IntegrationEngine.create().service("kfig", handler)` | whatever the host answers |
+
+A service bbrun does not reach by itself (MySQL's or Oracle's database, whose drivers bbrun
+may not carry, or a broker iconn has a connector for elsewhere) is reached through a library
+the project adds, in `bbrun.yaml`:
+
+```yaml
+libraries:
+  - com.mysql:mysql-connector-j:9.4.0     # from Maven Central, with what it needs
+  - drivers/                               # or jars of the project
+```
+
+A project with libraries runs on Java 21 or later: the native `bbrun` runs the command there
+by itself, with the jars installed beside it.
 
 → [Environments and resources](https://bbrun.org/docs/configuration.html)
 
@@ -213,7 +226,8 @@ Summary
 ✔ 3 passed, 0 failed, 3 scripts
 ```
 
-A script that needs no service at all is in [`examples/quickstart`](examples/quickstart):
+With the `bbrun` command installed, `bbrun init shop` writes the same project into a new
+folder. A script that needs no service at all is in [`examples/quickstart`](examples/quickstart):
 
 ```bash
 cd examples/quickstart
@@ -226,9 +240,11 @@ cd examples/quickstart
 
 | Command | Does |
 | --- | --- |
+| `bbrun init [folder]` | writes a starter project that runs at once: the configuration, one scenario and its mock; never replaces a file |
 | `bbrun <script>` | runs a script in the default environment; `--env <name>` chooses another |
 | `bbrun run <files or folders>` | runs a suite, prints a summary, exits 1 when a script failed |
-| `bbrun load <script> --users <n> --iterations <n>` | runs the script as a load test (`--duration`, `--ramp-up`) |
+| `bbrun libraries` | lists what each of `libraries` adds (a driver, a connector), fetching what is missing |
+| `bbrun load <script> --users <n> --iterations <n>` | runs the script as a load test (`--duration`, `--ramp-up`), timing each call on its own; `--out <file>` writes the result as JSON |
 | `bbrun validate <script>` | reads a script without running it |
 | `bbrun envs` | lists the environments and their resources |
 | `bbrun models` | lists the models of the DRef domain document |

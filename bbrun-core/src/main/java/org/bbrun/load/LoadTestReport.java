@@ -20,17 +20,28 @@ public record LoadTestReport(
         double maxLatencyMs,
         double iterationsPerSec,
         double requestsPerSec,
-        List<LoadSample> samples
+        List<LoadSample> samples,
+        List<CallStats> calls
 ) {
+
+    public LoadTestReport {
+        samples = samples != null ? List.copyOf(samples) : List.of();
+        calls = calls != null ? List.copyOf(calls) : List.of();
+    }
 
     public double successRate() {
         return total == 0 ? 0 : (succeeded * 100.0) / total;
     }
 
     public static LoadTestReport fromSamples(long elapsedMs, int users, List<LoadSample> samples) {
+        return fromSamples(elapsedMs, users, samples, List.of());
+    }
+
+    /** The run's report, with each call of the script timed on its own ({@link CallStats}). */
+    public static LoadTestReport fromSamples(long elapsedMs, int users, List<LoadSample> samples, List<CallStats> calls) {
         if (samples.isEmpty()) {
             return new LoadTestReport(elapsedMs, users, 0, 0, 0, 0,
-                    0, 0, 0, 0, 0, 0, 0, 0, List.of());
+                    0, 0, 0, 0, 0, 0, 0, 0, List.of(), calls);
         }
 
         long succeeded = 0;
@@ -62,10 +73,10 @@ public record LoadTestReport(
         return new LoadTestReport(
                 elapsedMs, users, n, succeeded, failed, totalRequests,
                 avg, p50, p90, p95, p99, maxLatency,
-                n / secs, totalRequests / secs, List.copyOf(samples));
+                n / secs, totalRequests / secs, samples, calls);
     }
 
-    private static double percentile(long[] sorted, double p) {
+    static double percentile(long[] sorted, double p) {
         if (sorted.length == 0) return 0;
         double index = (p / 100.0) * (sorted.length - 1);
         int lower = (int) Math.floor(index);

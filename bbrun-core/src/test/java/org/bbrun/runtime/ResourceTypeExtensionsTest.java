@@ -154,11 +154,11 @@ public class ResourceTypeExtensionsTest {
         String yaml = sqlSeedYaml();
         ExecutionResult wrong = run(yaml, "let r = customers.query(\"update customers set active = false\")");
         assertFalse(wrong.isSuccess());
-        assertTrue(wrong.errorMessage().contains("'query' expects a SELECT"), wrong.errorMessage());
+        assertTrue(wrong.errorMessage().contains("'query' answers rows, and this statement (UPDATE) changes them: use execute"), wrong.errorMessage());
 
         ExecutionResult mutation = run(yaml, "let r = customers.execute(\"select * from customers\")");
         assertFalse(mutation.isSuccess());
-        assertTrue(mutation.errorMessage().contains("'execute' expects INSERT/UPDATE/DELETE/CREATE"), mutation.errorMessage());
+        assertTrue(mutation.errorMessage().contains("'execute' changes rows, and a SELECT answers them: use query"), mutation.errorMessage());
     }
 
     @Test

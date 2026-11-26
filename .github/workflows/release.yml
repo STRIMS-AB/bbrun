@@ -56,7 +56,8 @@ jobs:
       - name: Pack
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
-          tar -czf "bbrun-${VERSION}-${{ matrix.platform }}.tar.gz" -C build/native bbrun
+          # The executable, and bbrun's jars for a project that adds libraries (it runs on Java then)
+          tar -czf "bbrun-${VERSION}-${{ matrix.platform }}.tar.gz" -C build/native bbrun lib
 
       - name: Upload
         uses: actions/upload-artifact@v4

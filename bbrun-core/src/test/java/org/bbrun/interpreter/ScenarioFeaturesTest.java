@@ -33,6 +33,7 @@ class ScenarioFeaturesTest {
     void startServer() throws IOException {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/echo", exchange -> {
+            seen.put("path", exchange.getRequestURI().getRawPath());
             seen.put("authorization", String.valueOf(exchange.getRequestHeaders().getFirst("Authorization")));
             seen.put("x-api-key", String.valueOf(exchange.getRequestHeaders().getFirst("X-API-Key")));
             seen.put("accept-language", String.valueOf(exchange.getRequestHeaders().getFirst("Accept-Language")));
@@ -184,6 +185,60 @@ class ScenarioFeaturesTest {
                 assert "line\\nbreak".contains("\\n")
                 """);
         assertTrue(r.isSuccess(), r.errorMessage());
+    }
+
+    @Test
+    void aPathInterpolatesAnyExpression() throws IOException {
+        ExecutionResult r = run("""
+                let order = {"items": [{"id": "a1"}, {"id": "b2"}], "meta": {"the key": "k"}}
+                let ids = ["x", "y"]
+                api.get("/echo/${ids[1]}/${order.items[0].id}/${order.meta[\\"the key\\"]}/${ids[5]}")
+                assert response.status == 200
+                """);
+        assertTrue(r.isSuccess(), r.errorMessage());
+        assertEquals("/echo/y/a1/k/", seen.get("path"), "an index out of range is empty, as a missing member is");
+        r = run("""
+                let n = 1
+                api.get("/echo/${n + 1}/${ids.length}")
+                """);
+        assertTrue(r.isSuccess(), r.errorMessage());
+        assertEquals("/echo/2/", seen.get("path"), "an expression is evaluated; a variable not declared is empty");
+        r = run("""
+                api.get("/echo/${1 +}")
+                """);
+        assertFalse(r.isSuccess());
+        assertTrue(r.errorMessage().startsWith("${1 +}: "), r.errorMessage());
+    }
+
+    @Test
+    void es256SignaturesVerifyWithTheKeyPairsPublicKey() throws Exception {
+        ExecutionResult r = run("""
+                let pair = es256KeyPair()
+                assert pair.privateKey.startsWith("-----BEGIN PRIVATE KEY-----")
+                assert base64Decode(pair.point).length > 0
+                let signature = es256Sign(pair.privateKey, "KEYBE-PHONE-V1\\nGET\\n/x\\n1\\n" + sha256Hex(""))
+                api.post("/echo", form({"publicKey": pair.publicKey, "signature": signature, "point": pair.point, "x": pair.x}))
+                assert sha256Hex("") == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+                """);
+        assertTrue(r.isSuccess(), r.errorMessage());
+        Map<String, String> form = new java.util.HashMap<>();
+        for (String kv : seen.get("body").split("&")) {
+            String[] p = kv.split("=", 2);
+            form.put(p[0], java.net.URLDecoder.decode(p[1], StandardCharsets.UTF_8));
+        }
+        String b64 = form.get("publicKey").replaceAll("-----[A-Z ]+-----", "").replaceAll("\\s", "");
+        java.security.PublicKey pub = java.security.KeyFactory.getInstance("EC")
+                .generatePublic(new java.security.spec.X509EncodedKeySpec(java.util.Base64.getDecoder().decode(b64)));
+        java.security.Signature v = java.security.Signature.getInstance("SHA256withECDSAinP1363Format");
+        v.initVerify(pub);
+        v.update(("KEYBE-PHONE-V1\nGET\n/x\n1\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855").getBytes(StandardCharsets.UTF_8));
+        byte[] sig = java.util.Base64.getUrlDecoder().decode(form.get("signature"));
+        assertEquals(64, sig.length, "r || s");
+        assertTrue(v.verify(sig), "the signature checks out with the public key");
+        byte[] point = java.util.Base64.getUrlDecoder().decode(form.get("point"));
+        assertEquals(65, point.length);
+        assertEquals(4, point[0], "uncompressed");
+        assertEquals(form.get("x"), java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(java.util.Arrays.copyOfRange(point, 1, 33)));
     }
 
     @Test

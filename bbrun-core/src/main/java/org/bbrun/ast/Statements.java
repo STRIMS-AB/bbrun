@@ -19,13 +19,23 @@ public final class Statements {
 
     public record ValidateNode(ExpressionNode target, String modelName, String message, int line) implements StatementNode {}
 
-    public record AssertNode(ExpressionNode condition, String message, int line, String source) implements StatementNode {
-        public AssertNode(ExpressionNode condition, String message, int line) {
+    /** {@code assert condition : message}: the message is any expression, evaluated only when the assertion fails. */
+    public record AssertNode(ExpressionNode condition, ExpressionNode message, int line, String source) implements StatementNode {
+        public AssertNode(ExpressionNode condition, ExpressionNode message, int line) {
             this(condition, message, line, null);
         }
     }
 
-    public record WarnNode(ExpressionNode condition, String message, int line) implements StatementNode {}
+    public record WarnNode(ExpressionNode condition, ExpressionNode message, int line) implements StatementNode {}
+
+    /** {@code function name(a, b) { ... }}: a function of the script, with its own variables. */
+    public record FunctionDeclNode(String name, List<String> params, List<StatementNode> body, int line) implements StatementNode {}
+
+    /** One step of an assignment's target: {@code .name} (member) or {@code [expr]} (index). */
+    public record AssignStep(String member, ExpressionNode index) {}
+
+    /** {@code x = value}, {@code order.items[0].qty = 2}: sets a variable, or a field or item of one. */
+    public record AssignNode(String root, List<AssignStep> steps, ExpressionNode value, int line, String target) implements StatementNode {}
 
     public record PrintNode(ExpressionNode message, int line) implements StatementNode {}
 

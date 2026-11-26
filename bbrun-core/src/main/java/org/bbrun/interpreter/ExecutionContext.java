@@ -1,5 +1,6 @@
 package org.bbrun.interpreter;
 
+import org.bbrun.ast.Statements;
 import org.bbrun.runtime.MockResponseSink;
 import org.bbrun.runtime.ResourceContext;
 import org.bbrun.runtime.ResponseObject;
@@ -24,6 +25,7 @@ public class ExecutionContext {
     private int passedAssertions = 0;
     private int failedAssertions = 0;
     private int requestCount = 0;
+    private final List<Call> calls = new ArrayList<>();
     private final List<String> warnings = new ArrayList<>();
     private final long startTime = System.currentTimeMillis();
     private ScriptOutput output = ScriptOutput.STANDARD;
@@ -98,20 +100,84 @@ public class ExecutionContext {
         this.lastResponseResource = resourceName;
     }
 
+    /**
+     * Sets a variable: inside a function, one of its own (its parameters and what it declares), except
+     * {@code response}, which every call sets for the whole script.
+     */
     public void setVariable(String name, Object value) {
-        variables.put(name, value);
+        Map<String, Object> frame = frames.peek();
+        if (frame != null && !"response".equals(name)) {
+            frame.put(name, value);
+        } else {
+            variables.put(name, value);
+        }
     }
 
+    /** A variable: inside a function, its own first, then the script's. */
     public Object getVariable(String name) {
+        Map<String, Object> frame = frames.peek();
+        if (frame != null && frame.containsKey(name)) return frame.get(name);
         return variables.get(name);
     }
 
     public boolean hasVariable(String name) {
-        return variables.containsKey(name);
+        Map<String, Object> frame = frames.peek();
+        return (frame != null && frame.containsKey(name)) || variables.containsKey(name);
     }
 
+    /** The variables in sight: the script's, and inside a function its own over them. */
     public Map<String, Object> getVariables() {
-        return Collections.unmodifiableMap(variables);
+        Map<String, Object> frame = frames.peek();
+        if (frame == null) return Collections.unmodifiableMap(variables);
+        Map<String, Object> all = new HashMap<>(variables);
+        all.putAll(frame);
+        return Collections.unmodifiableMap(all);
+    }
+
+    // ---- functions ----
+
+    private final Map<String, Statements.FunctionDeclNode> functions = new HashMap<>();
+    private final Deque<Map<String, Object>> frames = new ArrayDeque<>();
+
+    public void defineFunction(Statements.FunctionDeclNode function) {
+        functions.put(function.name(), function);
+    }
+
+    public Statements.FunctionDeclNode getFunction(String name) {
+        return functions.get(name);
+    }
+
+    /** Enters a function: its parameters are its first variables. */
+    public void pushFrame(Map<String, Object> parameters) {
+        frames.push(new HashMap<>(parameters));
+    }
+
+    public void popFrame() {
+        frames.pop();
+    }
+
+    public int functionDepth() {
+        return frames.size();
+    }
+
+    // ---- WebSockets the script opened, closed when it ends ----
+
+    private final List<org.bbrun.runtime.WebSocketConnection> sockets = new ArrayList<>();
+
+    public void registerSocket(org.bbrun.runtime.WebSocketConnection socket) {
+        sockets.add(socket);
+    }
+
+    /** Closes every WebSocket the script left open. */
+    public void closeSockets() {
+        for (org.bbrun.runtime.WebSocketConnection socket : sockets) {
+            try {
+                socket.close();
+            } catch (RuntimeException ignored) {
+                // a socket that cannot close cleanly is dropped
+            }
+        }
+        sockets.clear();
     }
 
     public void recordPass() {
@@ -122,8 +188,14 @@ public class ExecutionContext {
         failedAssertions++;
     }
 
-    public void recordRequest() {
+    public void recordRequest(Call call) {
         requestCount++;
+        calls.add(call);
+    }
+
+    /** Every call the script made, in order. */
+    public List<Call> getCalls() {
+        return Collections.unmodifiableList(calls);
     }
 
     public void recordWarning(String warning) {
@@ -182,7 +254,7 @@ public class ExecutionContext {
      * variables and credentials of the moment it was registered.
      */
     public void pushCleanup(List<org.bbrun.ast.StatementNode> body) {
-        cleanups.push(new Cleanup(body, new HashMap<>(variables),
+        cleanups.push(new Cleanup(body, new HashMap<>(getVariables()),
                 resourceContext != null ? resourceContext.credentials() : Map.of()));
     }
 
@@ -201,7 +273,18 @@ public class ExecutionContext {
     /** The folder that relative paths (include, file, readText…) resolve against. */
     public java.nio.file.Path getScriptDir() {
         java.nio.file.Path dir = scriptDirs.peek();
-        return dir != null ? dir : java.nio.file.Path.of("").toAbsolutePath();
+        if (dir != null) return dir;
+        return host().folder() != null ? host().folder() : java.nio.file.Path.of("").toAbsolutePath();
+    }
+
+    /** What this script may see of the machine: the host's choice, the CLI's when there is none. */
+    public org.bbrun.runtime.HostAccess host() {
+        return resourceContext != null ? resourceContext.host() : org.bbrun.runtime.HostAccess.OPEN;
+    }
+
+    /** The file {@code path} names for {@code what}, when the host lets scripts read it. */
+    public java.nio.file.Path file(String path, String what) {
+        return host().file(getScriptDir(), path, what);
     }
 
     public void pushScriptDir(java.nio.file.Path dir) {

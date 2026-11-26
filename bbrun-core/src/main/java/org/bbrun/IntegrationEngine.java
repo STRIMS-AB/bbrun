@@ -66,9 +66,11 @@ public final class IntegrationEngine {
     private final DrefRegistry drefRegistry;
     private final MappingRegistry mappingRegistry;
     private final Map<String, ServiceHandler> services;
+    private final org.bbrun.runtime.HostAccess host;
 
     private IntegrationEngine(BBRunConfig config, DrefRegistry drefRegistry, MappingRegistry mappingRegistry,
-                              Map<String, ServiceHandler> services) {
+                              Map<String, ServiceHandler> services, org.bbrun.runtime.HostAccess host) {
+        this.host = host;
         this.config = config;
         this.services = Map.copyOf(services);
         this.drefRegistry = drefRegistry;
@@ -208,7 +210,10 @@ public final class IntegrationEngine {
      * server-supplied context (for example caller identity and correlation ID).
      * These are bound as {@code request} and {@code context}, separately from
      * the interpreter's {@code response}, which describes the last upstream call.
-     * Each invocation has its own variables and resource context.
+     * Each invocation has its own variables and resource context, and one transaction for each
+     * database it uses: committed, in the order the script first used them, when the script
+     * ends well; rolled back when it fails. Several databases are not committed atomically:
+     * when a commit fails, the result says which were committed and which rolled back.
      */
     public ExecutionResult execute(Path scriptPath, Map<String, Object> request,
                                    Map<String, Object> context) throws IOException {
@@ -236,12 +241,16 @@ public final class IntegrationEngine {
         DrefValidatorBridge bridge = new DrefValidatorBridge(drefRegistry);
         try (ResourceContext resCtx = new ResourceContext(config.getEnvironment(null), config.baseDir())) {
             services.forEach(resCtx::registerService);
+            resCtx.setHost(host);
+            // An operation is one unit of work: what it writes to each database is committed
+            // when the script ends well, and rolled back when it fails
+            resCtx.keepOneTransactionPerDatabase();
             ExecutionContext ctx = new ExecutionContext(resCtx, bridge, mappingRegistry);
             ctx.setScriptName(scriptName);
             ctx.setOutput(output);
             ctx.setVariable("request", new LinkedHashMap<>(request));
             ctx.setVariable("context", new LinkedHashMap<>(invocationContext));
-            return new Interpreter(ctx).execute(scriptNode);
+            return resCtx.finishTransactions(new Interpreter(ctx).execute(scriptNode));
         }
     }
 
@@ -264,6 +273,32 @@ public final class IntegrationEngine {
         private DrefRegistry drefRegistry = new DrefRegistry();
         private MappingRegistry mappingRegistry = new MappingRegistry();
         private final Map<String, ServiceHandler> services = new LinkedHashMap<>();
+        private org.bbrun.runtime.HostAccess host = org.bbrun.runtime.HostAccess.OPEN;
+
+        /**
+         * What {@code env(name)} answers: these values and no others, in place of the
+         * process environment. A host that runs scripts it did not write gives the names
+         * those scripts may read; {@code Map.of()} leaves {@code env()} its default only.
+         */
+        public Builder env(Map<String, String> values) {
+            host = host.withEnv(values);
+            return this;
+        }
+
+        /**
+         * Confines {@code file}, {@code readText}, {@code readJson}, {@code readCsv} and
+         * {@code include} to {@code folder} and below; relative paths start there.
+         */
+        public Builder files(Path folder) {
+            host = host.withFiles(folder);
+            return this;
+        }
+
+        /** Scripts read no files: {@code file}, {@code readText}, {@code readJson}, {@code readCsv} and {@code include} fail. */
+        public Builder noFiles() {
+            host = host.withoutFiles();
+            return this;
+        }
 
         /**
          * Register a service the host provides in Java, called from scripts as
@@ -330,7 +365,7 @@ public final class IntegrationEngine {
             mappingRegistry.registerInlineMappings();
             bindResourceMappings(cfg);
 
-            return new IntegrationEngine(cfg, drefRegistry, mappingRegistry, services);
+            return new IntegrationEngine(cfg, drefRegistry, mappingRegistry, services, host);
         }
 
         /** Binds each resource to the mapping it names, now that mappings are registered. */
@@ -381,7 +416,7 @@ public final class IntegrationEngine {
             }
             return new ResourceDefinition(override.name(), override.type(), override.baseUrl(),
                     override.headers(), override.auth(), fromConfig.mapping(), override.routes(),
-                    override.dir(), override.seed(), override.from(), override.mock());
+                    override.dir(), override.seed(), override.from(), override.mock(), override.connection());
         }
     }
 }

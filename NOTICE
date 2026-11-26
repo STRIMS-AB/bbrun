@@ -1,2 +1,13 @@
 bbrun
 Copyright 2026 STRIMS AB
+
+bbrun, through iconn, carries the JDBC drivers whose licences let anyone pass them on, each
+under its own licence:
+
+- PostgreSQL JDBC Driver (org.postgresql:postgresql): BSD 2-Clause License
+- Microsoft JDBC Driver for SQL Server (com.microsoft.sqlserver:mssql-jdbc): MIT License
+- H2 Database Engine (com.h2database:h2): Mozilla Public License 2.0 or Eclipse Public
+  License 1.0
+
+It carries no other driver. MySQL's, MariaDB's and Oracle's are added by a project that uses
+them (libraries in bbrun.yaml), under their own licences.

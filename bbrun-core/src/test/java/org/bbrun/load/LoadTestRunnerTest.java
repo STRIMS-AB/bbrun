@@ -44,6 +44,25 @@ public class LoadTestRunnerTest {
     }
 
     @Test
+    void eachCallIsTimedOnItsOwn() {
+        LoadTestConfig cfg = LoadTestConfig.builder()
+                .script(script).users(5).iterations(30).build();
+
+        LoadTestReport report = new LoadTestRunner(bbrun, cfg).run();
+
+        assertEquals(2, report.calls().size(), "one entry per call of the script, not per order id: " + report.calls());
+        CallStats post = report.calls().stream().filter(c -> c.operation().equals("POST")).findFirst().orElseThrow();
+        assertEquals("orderService", post.resource());
+        assertEquals("/orders", post.path());
+        assertEquals(30, post.n());
+        assertEquals(0, post.failed());
+        CallStats get = report.calls().stream().filter(c -> c.operation().equals("GET")).findFirst().orElseThrow();
+        assertEquals("/orders/${order.id}", get.path(), "the path as the script wrote it");
+        assertEquals(30, get.n());
+        assertTrue(get.p50Ms() <= get.p99Ms() && get.p99Ms() <= get.maxMs());
+    }
+
+    @Test
     void runsExactIterationsAcrossUsers() {
         LoadTestConfig cfg = LoadTestConfig.builder()
                 .script(script).users(10).iterations(50).build();

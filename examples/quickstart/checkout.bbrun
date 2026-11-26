@@ -2,8 +2,8 @@ goal "A customer buys two travel mugs and finds the order afterwards"
 
 step "Look at the product" {
     shopApi.get("/products/P100")
-    assert response.status == 200
-    let product = response.body
+    assert response.status == 200      // every call puts its answer in `response`
+    let product = response.body        // keep what you need: the next call replaces it
     assert product.unitPrice > 0 : "a product has a price"
 }
 

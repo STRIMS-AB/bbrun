@@ -7,6 +7,11 @@ application {
     applicationName = 'bbrun'
 }
 
+configurations {
+    // Jars a test adds as libraries, never on its classpath
+    testLibrary
+}
+
 dependencies {
     implementation project(':bbrun-core')
 
@@ -29,6 +34,18 @@ dependencies {
     // Testing
     testImplementation 'org.junit.jupiter:junit-jupiter:5.10.2'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+    // A connector added as a library, in the tests: it implements iconn's API
+    testImplementation "dev.iconn:iconn-api:${iconnVersion}"
+    // MySQL's driver, which bbrun does not carry: a test adds it as a project would (libraries)
+    testLibrary('com.mysql:mysql-connector-j:9.4.0') { transitive = false }
+}
+
+tasks.named('test') {
+    def mysqlDriver = configurations.testLibrary
+    inputs.files(mysqlDriver)
+    doFirst {
+        systemProperty 'bbrun.test.mysqlDriver', mysqlDriver.singleFile.absolutePath
+    }
 }
 
 jar {

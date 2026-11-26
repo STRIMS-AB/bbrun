@@ -11,6 +11,9 @@ import java.util.Map;
  *                 when the config was built programmatically)
  * @param logDir   {@code logging.dir}: the folder the CLI writes one log file per script
  *                 into; null when the config names none
+ * @param libraries {@code libraries}: what the bbrun command adds to its classpath (Maven
+ *                 coordinates, jars, folders of jars); a program that embeds bbrun adds its
+ *                 libraries to its own build instead
  */
 public record BBRunConfig(
         String version,
@@ -18,11 +21,18 @@ public record BBRunConfig(
         Map<String, EnvironmentConfig> environments,
         DrefConfig dref,
         Path basePath,
-        Path logDir
+        Path logDir,
+        java.util.List<String> libraries
 ) {
     public BBRunConfig {
         environments = environments != null ? Map.copyOf(environments) : Map.of();
         dref = dref != null ? dref : DrefConfig.defaults();
+        libraries = libraries != null ? java.util.List.copyOf(libraries) : java.util.List.of();
+    }
+
+    public BBRunConfig(String version, String defaultEnvironment, Map<String, EnvironmentConfig> environments,
+                       DrefConfig dref, Path basePath, Path logDir) {
+        this(version, defaultEnvironment, environments, dref, basePath, logDir, java.util.List.of());
     }
 
     public BBRunConfig(String version, String defaultEnvironment,

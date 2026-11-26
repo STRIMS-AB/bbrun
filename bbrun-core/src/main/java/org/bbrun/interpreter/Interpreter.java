@@ -19,9 +19,20 @@ import java.util.regex.Pattern;
 
 public class Interpreter {
 
-    private static final Pattern INTERPOLATION_PATTERN = Pattern.compile("\\$\\{([^}]+)\\}");
 
     private static final class BreakSignal extends RuntimeException {}
+
+    /** {@code return} inside a function: ends the function with its value. */
+    private static final class FunctionReturnSignal extends RuntimeException {
+        private final Object value;
+        FunctionReturnSignal(Object value) {
+            super(null, null, false, false);
+            this.value = value;
+        }
+    }
+
+    /** How deep functions may call each other (a function that calls itself without end stops here). */
+    private static final int MAX_FUNCTION_DEPTH = 200;
 
     /** Signals that a mock handler script produced its response via `return`. */
     public static final class MockReturnSignal extends RuntimeException {}
@@ -52,6 +63,7 @@ public class Interpreter {
         String error = null;
         String reason = null;
         try {
+            defineFunctions(script.statements());
             for (StatementNode stmt : script.statements()) {
                 executeStatement(stmt);
             }
@@ -65,6 +77,7 @@ public class Interpreter {
             reason = reasonOf(e);
         }
         String cleanupError = runCleanups(error != null);
+        context.closeSockets();
         if (error == null && cleanupError != null) {
             error = cleanupError;
             reason = cleanupError;
@@ -88,7 +101,7 @@ public class Interpreter {
         } else {
             context.getOutput().line("ERROR", result.errorMessage());
         }
-        return result.withScenario(context.getGoals(), context.getSteps()).withReason(reason);
+        return result.withScenario(context.getGoals(), context.getSteps()).withReason(reason).withCalls(context.getCalls());
     }
 
     /** A value's kind, as an error names it. */
@@ -193,7 +206,7 @@ public class Interpreter {
 
     /** {@code include "file"}: parses another script and runs it here, in the same context. */
     private void executeInclude(IncludeNode n) {
-        java.nio.file.Path file = context.getScriptDir().resolve(n.path()).normalize();
+        java.nio.file.Path file = context.file(n.path(), "include");
         if (!java.nio.file.Files.isRegularFile(file)) {
             throw new RuntimeException("include at line " + n.line() + ": no file " + file);
         }
@@ -207,6 +220,7 @@ public class Interpreter {
         }
         context.pushScriptDir(file.getParent());
         try {
+            defineFunctions(included.statements());
             for (StatementNode s : included.statements()) executeStatement(s);
         } finally {
             context.popScriptDir();
@@ -220,6 +234,10 @@ public class Interpreter {
         if (stmt instanceof VariableNode n) {
             Object val = evaluate(n.value());
             context.setVariable(n.name(), val);
+        } else if (stmt instanceof AssignNode n) {
+            executeAssign(n);
+        } else if (stmt instanceof FunctionDeclNode n) {
+            context.defineFunction(n);
         } else if (stmt instanceof TypedVariableDeclNode n) {
             executeTypedVariableDecl(n);
         } else if (stmt instanceof VerbRequestNode n) {
@@ -271,6 +289,9 @@ public class Interpreter {
      */
     private void executeReturn(ReturnNode n) {
         Object value = n.value() != null ? evaluate(n.value()) : null;
+        if (context.functionDepth() > 0) {
+            throw new FunctionReturnSignal(value);
+        }
         if (context.getMockSink() != null) {
             // Inside a mock handler script: `return <expr>` is shorthand for respond(200, expr)
             context.getMockSink().respond(200, value, Map.of());
@@ -332,18 +353,23 @@ public class Interpreter {
      */
     private Object executeResourceCallExpression(String resourceName, String operation, List<ExpressionNode> args) {
         List<Object> evaluated = new ArrayList<>(args.size());
+        // The path as the script wrote it, before ${...} is filled in: calls of one line count together
+        String written = null;
         for (ExpressionNode arg : args) {
             Object value = evaluate(arg);
-            if (value instanceof String s) {
-                value = interpolatePath(s);
+            if (written == null && evaluated.isEmpty() && value instanceof String s) {
+                written = arg instanceof LiteralNode lit && lit.value() instanceof String raw ? raw : s;
             }
             evaluated.add(value);
         }
         ResponseObject resp = context.getResourceContext().invoke(resourceName, operation, evaluated, scriptHeaders());
+        if (resp.body() instanceof org.bbrun.runtime.WebSocketConnection socket) {
+            context.registerSocket(socket);
+        }
         logCall(resourceName, operation, evaluated.isEmpty() ? null : evaluated.get(0), resp);
         context.setVariable("response", resp);
         context.setLastResponseResource(resourceName);
-        context.recordRequest();
+        context.recordRequest(new Call(resourceName, operation.toUpperCase(java.util.Locale.ROOT), written, resp.status(), resp.time()));
         return resp.body();
     }
 
@@ -369,7 +395,7 @@ public class Interpreter {
         logCall(targetRes, n.verb(), path, resp);
         context.setVariable("response", resp);
         context.setLastResponseResource(targetRes);
-        context.recordRequest();
+        context.recordRequest(new Call(targetRes, n.verb().toUpperCase(java.util.Locale.ROOT), n.path(), resp.status(), resp.time()));
     }
 
     private void executeMap(MapNode n) {
@@ -493,8 +519,9 @@ public class Interpreter {
             return;
         }
         context.recordFail();
+        String message = n.message() != null ? messageOf(n.message()) : null;
         StringBuilder msg = new StringBuilder();
-        msg.append(n.message() != null ? n.message() : "Assertion failed");
+        msg.append(message != null ? message : "Assertion failed");
         msg.append(" (line ").append(n.line());
         if (n.source() != null) msg.append(": ").append(n.source());
         msg.append(")");
@@ -506,9 +533,18 @@ public class Interpreter {
         if (context.getVariable("response") instanceof ResponseObject r) {
             msg.append("; last response ").append(r.status()).append(" ").append(shortText(r.body()));
         }
-        String reason = n.message() != null ? n.message()
+        String reason = message != null ? message
                 : "Assertion failed (line " + n.line() + (n.source() != null ? ": " + n.source() : "") + ")";
         throw new ScriptAssertionError(msg.toString(), reason);
+    }
+
+    /** An assert's or warn's message, evaluated when it fails; a message that cannot be evaluated says so. */
+    private String messageOf(ExpressionNode message) {
+        try {
+            return formatOutput(evaluate(message));
+        } catch (RuntimeException e) {
+            return "(the message could not be evaluated: " + e.getMessage() + ")";
+        }
     }
 
     private Object compareValues(String op, Object left, Object right) {
@@ -523,7 +559,7 @@ public class Interpreter {
     private void executeWarn(WarnNode n) {
         Object res = evaluate(n.condition());
         if (!isTruthy(res)) {
-            String msg = n.message() != null ? n.message() : "Warning condition failed at line " + n.line();
+            String msg = n.message() != null ? messageOf(n.message()) : "Warning condition failed at line " + n.line();
             context.recordWarning(msg);
             context.getOutput().line("WARN", msg);
         }
@@ -589,7 +625,7 @@ public class Interpreter {
         if (expr == null) return null;
 
         if (expr instanceof LiteralNode n) {
-            return n.value();
+            return n.value() instanceof String text && text.contains("${") ? interpolate(text) : n.value();
         } else if (expr instanceof IdentifierNode n) {
             return evaluateIdentifier(n.name());
         } else if (expr instanceof MemberAccessNode n) {
@@ -639,11 +675,22 @@ public class Interpreter {
         Object obj = evaluate(n.object());
         String member = n.member();
         if (obj instanceof ResponseObject resp) {
+            return responseMember(resp, member);
+        }
+        if (obj instanceof org.bbrun.runtime.BinaryBody bytes) {
             return switch (member) {
-                case "status" -> resp.status();
-                case "headers" -> resp.headers();
-                case "body" -> resp.body();
-                case "time" -> resp.time();
+                case "size", "length" -> bytes.size();
+                case "sha256" -> bytes.sha256();
+                case "base64" -> bytes.base64();
+                case "contentType" -> bytes.contentType();
+                default -> null;
+            };
+        }
+        if (obj instanceof org.bbrun.runtime.WebSocketConnection socket) {
+            return switch (member) {
+                case "open" -> socket.isOpen();
+                case "closeCode" -> socket.closeCode();
+                case "closeReason" -> socket.closeReason();
                 default -> null;
             };
         }
@@ -695,12 +742,21 @@ public class Interpreter {
         if (obj instanceof List<?> l && "length".equals(method)) {
             return l.size();
         }
+        if (obj instanceof org.bbrun.runtime.WebSocketConnection socket) {
+            return socketMethod(socket, method, n);
+        }
         throw new RuntimeException("No method " + method + "() on " + describe(obj) + " at line " + n.line());
     }
 
     private Object evaluateFunctionCall(FunctionCallNode n) {
         String name = n.name();
         List<ExpressionNode> args = n.arguments();
+        FunctionDeclNode function = context.getFunction(name);
+        if (function != null) {
+            List<Object> values = new ArrayList<>(args.size());
+            for (ExpressionNode arg : args) values.add(evaluate(arg));
+            return callFunction(function, values, n.line());
+        }
         return switch (name) {
             case "uuid" -> UUID.randomUUID().toString();
             case "now" -> System.currentTimeMillis();
@@ -716,7 +772,7 @@ public class Interpreter {
             case "env" -> {
                 if (args.isEmpty()) yield null;
                 String varName = String.valueOf(evaluate(args.get(0)));
-                String envVal = System.getenv(varName);
+                String envVal = context.host().env(varName);
                 if (envVal != null) yield envVal;
                 yield (args.size() > 1) ? evaluate(args.get(1)) : null;
             }
@@ -780,7 +836,13 @@ public class Interpreter {
                     joined.addAll(r);
                     yield joined;
                 }
-                throw new RuntimeException("+ adds numbers, joins strings or joins lists, not " + kind(left) + " and " + kind(right));
+                if (left instanceof Map<?, ?> l && right instanceof Map<?, ?> r) {
+                    // A new object: the left's fields, then the right's over them
+                    Map<Object, Object> merged = new LinkedHashMap<>(l);
+                    merged.putAll(r);
+                    yield merged;
+                }
+                throw new RuntimeException("+ adds numbers, joins strings, lists or objects, not " + kind(left) + " and " + kind(right));
             }
             case "-" -> {
                 if (left instanceof Number l && right instanceof Number r) {
@@ -869,6 +931,9 @@ public class Interpreter {
         if (o instanceof Boolean) return "a boolean";
         if (o instanceof List<?>) return "a list";
         if (o instanceof Map<?, ?>) return "an object";
+        if (o instanceof org.bbrun.runtime.BinaryBody) return "bytes";
+        if (o instanceof org.bbrun.runtime.WebSocketConnection) return "a websocket";
+        if (o instanceof ResponseObject) return "a response";
         return o.getClass().getSimpleName();
     }
 
@@ -922,36 +987,222 @@ public class Interpreter {
 
     public String interpolatePath(String rawPath) {
         if (rawPath == null) return "";
-        Matcher matcher = INTERPOLATION_PATTERN.matcher(rawPath);
-        StringBuilder sb = new StringBuilder();
-        while (matcher.find()) {
-            String varName = matcher.group(1).trim();
-            Object val = resolveExpressionString(varName);
-            matcher.appendReplacement(sb, Matcher.quoteReplacement(String.valueOf(val != null ? val : "")));
-        }
-        matcher.appendTail(sb);
-        return sb.toString();
+        return interpolate(rawPath);
     }
 
-    private Object resolveExpressionString(String expr) {
-        String[] parts = expr.split("\\.");
-        Object curr = context.getVariable(parts[0]);
-        for (int i = 1; i < parts.length; i++) {
-            if (curr instanceof ResponseObject resp) {
-                curr = switch (parts[i]) {
-                    case "status" -> resp.status();
-                    case "body" -> resp.body();
-                    case "headers" -> resp.headers();
-                    case "time" -> resp.time();
-                    default -> null;
-                };
-            } else if (curr instanceof Map<?, ?> map) {
-                curr = map.get(parts[i]);
-            } else {
-                return null;
+    /** Parsed {@code ${...}} expressions, by their text: a loop does not parse its strings again. */
+    private static final Map<String, ExpressionNode> INTERPOLATIONS = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /**
+     * Fills every {@code ${expression}} of a string with the expression's value: text as it is,
+     * numbers and booleans as written, objects and lists as JSON, null as nothing. {@code \${}
+     * keeps a {@code ${} as it is.
+     */
+    public String interpolate(String text) {
+        StringBuilder out = new StringBuilder(text.length());
+        int i = 0;
+        while (i < text.length()) {
+            int open = text.indexOf("${", i);
+            if (open < 0) {
+                out.append(text, i, text.length());
+                break;
+            }
+            if (open > 0 && text.charAt(open - 1) == '\\') {
+                out.append(text, i, open - 1).append("${");
+                i = open + 2;
+                continue;
+            }
+            int close = closingBrace(text, open + 2);
+            if (close < 0) {
+                out.append(text, i, text.length());
+                break;
+            }
+            out.append(text, i, open);
+            String inner = text.substring(open + 2, close).trim();
+            if (inner.isEmpty()) throw new RuntimeException("${}: write an expression inside, like ${order.id}");
+            ExpressionNode expression = INTERPOLATIONS.computeIfAbsent(inner, org.bbrun.parser.ScriptParser::parseExpression);
+            Object value = evaluate(expression);
+            if (value != null) out.append(formatOutput(value));
+            i = close + 1;
+        }
+        return out.toString();
+    }
+
+    /** The index of the brace that closes the one before {@code from}, skipping string literals; -1 when none does. */
+    private static int closingBrace(String text, int from) {
+        int depth = 1;
+        char quote = 0;
+        for (int i = from; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (quote != 0) {
+                if (c == '\\') i++;
+                else if (c == quote) quote = 0;
+            } else if (c == '"' || c == '\'') {
+                quote = c;
+            } else if (c == '{') {
+                depth++;
+            } else if (c == '}' && --depth == 0) {
+                return i;
             }
         }
-        return curr;
+        return -1;
+    }
+
+    // ========== Functions, assignment, responses and WebSockets ==========
+
+    /** Registers the functions a script or an included file declares at its top, so it may call them before they appear. */
+    private void defineFunctions(List<StatementNode> statements) {
+        for (StatementNode s : statements) {
+            if (s instanceof FunctionDeclNode f) context.defineFunction(f);
+        }
+    }
+
+    private Object callFunction(FunctionDeclNode f, List<Object> args, int line) {
+        if (args.size() != f.params().size()) {
+            throw new RuntimeException(f.name() + "(" + String.join(", ", f.params()) + ") takes " + plural(f.params().size(), "argument")
+                    + ", not " + args.size() + " (line " + line + ")");
+        }
+        if (context.functionDepth() >= MAX_FUNCTION_DEPTH) {
+            throw new RuntimeException(f.name() + "() at line " + line + ": functions called each other " + MAX_FUNCTION_DEPTH
+                    + " deep; does one call itself without end?");
+        }
+        Map<String, Object> parameters = new LinkedHashMap<>();
+        for (int i = 0; i < args.size(); i++) parameters.put(f.params().get(i), args.get(i));
+        context.pushFrame(parameters);
+        try {
+            for (StatementNode s : f.body()) executeStatement(s);
+            return null;
+        } catch (FunctionReturnSignal r) {
+            return r.value;
+        } catch (BreakSignal b) {
+            return null; // a break outside a loop ends the function
+        } finally {
+            context.popFrame();
+        }
+    }
+
+    /** {@code x = v}, {@code order.status = "paid"}, {@code order.items[0].qty = 2}. */
+    private void executeAssign(AssignNode n) {
+        Object value = evaluate(n.value());
+        if (n.steps().isEmpty()) {
+            context.setVariable(n.root(), value);
+            return;
+        }
+        if (!context.hasVariable(n.root())) {
+            throw new RuntimeException("Line " + n.line() + ": " + n.target() + " = ...: there is no variable " + n.root()
+                    + " (let " + n.root() + " = {...} first)");
+        }
+        Object container = context.getVariable(n.root());
+        StringBuilder where = new StringBuilder(n.root());
+        List<AssignStep> steps = n.steps();
+        for (int i = 0; i < steps.size() - 1; i++) {
+            container = read(container, steps.get(i), where, n.line());
+            if (container == null) {
+                throw new RuntimeException("Line " + n.line() + ": " + n.target() + " = ...: " + where + " is null (set it to an object or a list first)");
+            }
+        }
+        write(container, steps.get(steps.size() - 1), value, where, n);
+    }
+
+    private Object read(Object container, AssignStep step, StringBuilder where, int line) {
+        if (step.member() != null) {
+            where.append('.').append(step.member());
+            if (container instanceof ResponseObject r) return responseMember(r, step.member());
+            if (container instanceof Map<?, ?> m) return m.get(step.member());
+            throw new RuntimeException("Line " + line + ": " + where + ": " + describe(container) + " has no fields");
+        }
+        Object index = evaluate(step.index());
+        where.append('[').append(formatOutput(index)).append(']');
+        if (container instanceof List<?> l && index instanceof Number num) {
+            int i = num.intValue();
+            return i >= 0 && i < l.size() ? l.get(i) : null;
+        }
+        if (container instanceof Map<?, ?> m) return m.get(String.valueOf(index));
+        throw new RuntimeException("Line " + line + ": " + where + ": " + describe(container) + " has no items");
+    }
+
+    @SuppressWarnings("unchecked")
+    private void write(Object container, AssignStep step, Object value, StringBuilder where, AssignNode n) {
+        if (container instanceof ResponseObject) {
+            throw new RuntimeException("Line " + n.line() + ": " + n.target() + " = ...: a response cannot change; "
+                    + "change its body, or a copy (let b = response.body)");
+        }
+        try {
+            if (step.member() != null) {
+                if (!(container instanceof Map<?, ?> m)) {
+                    throw new RuntimeException("Line " + n.line() + ": " + n.target() + " = ...: " + where + " is " + describe(container) + ", not an object");
+                }
+                ((Map<Object, Object>) m).put(step.member(), value);
+                return;
+            }
+            Object index = evaluate(step.index());
+            if (container instanceof List<?> l) {
+                if (!(index instanceof Number num) || num.doubleValue() != Math.rint(num.doubleValue())) {
+                    throw new RuntimeException("Line " + n.line() + ": " + n.target() + " = ...: a list's index is a whole number, not " + formatOutput(index));
+                }
+                int i = num.intValue();
+                List<Object> list = (List<Object>) l;
+                if (i >= 0 && i < list.size()) list.set(i, value);
+                else if (i == list.size()) list.add(value);
+                else throw new RuntimeException("Line " + n.line() + ": " + n.target() + " = ...: " + where + " has "
+                            + plural(list.size(), "item") + "; set an index up to " + list.size() + " (the next one adds it)");
+                return;
+            }
+            if (container instanceof Map<?, ?> m) {
+                ((Map<Object, Object>) m).put(String.valueOf(index), value);
+                return;
+            }
+            throw new RuntimeException("Line " + n.line() + ": " + n.target() + " = ...: " + where + " is " + describe(container) + ", not an object or a list");
+        } catch (UnsupportedOperationException e) {
+            throw new RuntimeException("Line " + n.line() + ": " + n.target() + " = ...: " + where + " cannot change (make a copy: + {} for an object, + [] for a list)");
+        }
+    }
+
+    /** A response's members: status, headers, body, time, and its bytes. */
+    private static Object responseMember(ResponseObject resp, String name) {
+        return switch (name) {
+            case "status" -> resp.status();
+            case "headers" -> resp.headers();
+            case "headerValues" -> resp.headerValues();
+            case "body" -> resp.body();
+            case "time" -> resp.time();
+            case "bytes" -> java.util.Base64.getEncoder().encodeToString(resp.bytes());
+            case "size" -> resp.bytes().length;
+            case "sha256" -> org.bbrun.runtime.BinaryBody.sha256(resp.bytes());
+            default -> null;
+        };
+    }
+
+    /** {@code ws.receive(ms)}, {@code ws.send(value)}, {@code ws.close()}. */
+    private Object socketMethod(org.bbrun.runtime.WebSocketConnection socket, String method, MethodCallNode n) {
+        List<Object> a = new ArrayList<>();
+        for (ExpressionNode arg : n.arguments()) a.add(evaluate(arg));
+        String who = socket.resource() + " websocket";
+        return switch (method) {
+            case "receive" -> {
+                long wait = a.isEmpty() ? 5000 : Builtins.duration(a.get(0)).toMillis();
+                long start = System.currentTimeMillis();
+                Object message = socket.receive(wait);
+                context.getOutput().line("CALL", who + " receive → " + (message == null
+                        ? (socket.isOpen() ? "nothing within " + wait + " ms" : "closed " + socket.closeCode()
+                            + (socket.closeReason() == null || socket.closeReason().isEmpty() ? "" : " " + socket.closeReason()))
+                        : shortText(message)) + " (" + (System.currentTimeMillis() - start) + " ms)");
+                yield message;
+            }
+            case "send" -> {
+                if (a.size() != 1) throw new RuntimeException("send(message) takes one argument, at line " + n.line());
+                socket.send(a.get(0));
+                context.getOutput().line("CALL", who + " send " + shortText(a.get(0)));
+                yield null;
+            }
+            case "close" -> {
+                socket.close();
+                context.getOutput().line("CALL", who + " close");
+                yield null;
+            }
+            default -> throw new RuntimeException("No method " + method + "() on a websocket at line " + n.line()
+                    + ": it has receive(ms), send(message) and close()");
+        };
     }
 
     private String generateRandomString(int length) {
@@ -966,6 +1217,15 @@ public class Interpreter {
     private String formatOutput(Object o) {
         if (o instanceof String s) return s;
         if (o instanceof Number || o instanceof Boolean) return String.valueOf(o);
+        if (o instanceof org.bbrun.runtime.BinaryBody || o instanceof org.bbrun.runtime.WebSocketConnection) return o.toString();
+        if (o instanceof ResponseObject r) {
+            Map<String, Object> shown = new LinkedHashMap<>();
+            shown.put("status", r.status());
+            shown.put("headers", r.headers());
+            shown.put("body", r.body() instanceof org.bbrun.runtime.WebSocketConnection w ? w.toString() : r.body());
+            shown.put("time", r.time());
+            return JSON.toJSONString(shown);
+        }
         return JSON.toJSONString(o);
     }
 }

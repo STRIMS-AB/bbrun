@@ -13,3 +13,9 @@ Start instead with:
 The earlier files retain their relative domain/config paths within this folder.
 The old OAuth2 script is illustrative and requires appropriate resource config,
 mappings and credentials before it can be run against a real provider.
+
+Newer language and protocol features each have one here, in `testing/_reference/tests/`:
+`11-functions-and-objects.bbrun` (functions, setting fields, merging objects, `${...}` in
+any string; runs on the mocks), `12-bytes-timeouts-and-addresses.bbrun` (files as bytes,
+`timeout(...)`, whole addresses as paths) and `13-websockets.bbrun`. The last two need real
+services: point `assetsApi` and `eventsApi` in that folder's `bbrun.yaml` at yours.

@@ -53,7 +53,9 @@ class Bbrun < Formula
   end
 
   def install
-    bin.install "bbrun"
+    # The executable and, beside it, bbrun's jars: a project that adds libraries runs on Java with them
+    libexec.install "bbrun", "lib"
+    bin.install_symlink libexec/"bbrun"
   end
 
   test do

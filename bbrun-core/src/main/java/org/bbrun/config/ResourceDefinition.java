@@ -15,8 +15,19 @@ public record ResourceDefinition(
         String dir,
         Object seed,
         String from,
-        String mock
+        String mock,
+        Map<String, Object> connection
 ) {
+    /** What bbrun reads of a resource itself; every other field goes to iconn as it is written. */
+    public static final java.util.Set<String> OWN_FIELDS = java.util.Set.of(
+            "type", "baseUrl", "headers", "auth", "mapping", "mappings", "mock", "mocks", "routes", "dir", "data", "from");
+
+    public ResourceDefinition(
+            String name, String type, String baseUrl, Map<String, String> headers, ResourceAuth auth,
+            String mapping, List<MockRoute> routes, String dir, Object seed, String from, String mock) {
+        this(name, type, baseUrl, headers, auth, mapping, routes, dir, seed, from, mock, null);
+    }
+
     public ResourceDefinition(
             String name, String type, String baseUrl, Map<String, String> headers, ResourceAuth auth) {
         this(name, type, baseUrl, headers, auth, null, List.of(), null, null, null, null);
@@ -53,6 +64,17 @@ public record ResourceDefinition(
         mapping = mapping != null && !mapping.isBlank() ? mapping : null;
         routes = routes != null ? List.copyOf(routes) : List.of();
         mock = mock != null ? mock.toLowerCase(Locale.ROOT) : "http";
+        connection = connection != null && !connection.isEmpty()
+                ? java.util.Collections.unmodifiableMap(new java.util.LinkedHashMap<>(connection)) : null;
+    }
+
+    /**
+     * True for a real service, named by its {@code engine}: a database server reached through its
+     * driver, or a queue or mail server reached through a connector a library adds. iconn opens it
+     * with {@link #connection()}, the fields bbrun does not read itself, as they are written.
+     */
+    public boolean isReal() {
+        return connection != null && connection.get("engine") != null;
     }
 
     public String resolvedType() {
@@ -76,16 +98,16 @@ public record ResourceDefinition(
         String iconnProvider;
         if ("sql".equals(resType) || "database".equals(resType)) {
             iconnType = "database";
-            iconnProvider = "embedded";
+            iconnProvider = isReal() ? "real" : "embedded";
         } else if ("file".equals(resType)) {
             iconnType = "file";
             iconnProvider = "local";
         } else if ("queue".equals(resType)) {
             iconnType = "queue";
-            iconnProvider = "inmemory";
+            iconnProvider = isReal() ? "real" : "inmemory";
         } else if ("email".equals(resType)) {
             iconnType = "email";
-            iconnProvider = "mock";
+            iconnProvider = isReal() ? "real" : "mock";
         } else if ("mock".equals(resType)) {
             iconnType = "http";
             iconnProvider = "mock";
@@ -114,6 +136,9 @@ public record ResourceDefinition(
         }
         if (mock != null) {
             config.put("mock", mock);
+        }
+        if (connection != null) {
+            config.putAll(connection);
         }
         if (auth != null && auth.type() != null) {
             Map<String, Object> authMap = new java.util.LinkedHashMap<>();

@@ -3,6 +3,8 @@ package org.bbrun.interpreter;
 import com.alibaba.fastjson2.JSON;
 import org.bbrun.ast.ExpressionNode;
 import org.bbrun.ast.Expressions.IdentifierNode;
+import org.bbrun.runtime.BinaryBody;
+import org.bbrun.runtime.CallOptions;
 import org.bbrun.runtime.RequestBody;
 import org.bbrun.runtime.RequestHeaders;
 
@@ -67,6 +69,35 @@ final class Builtins {
                 String type = args.size() > 1 ? String.valueOf(in.evaluate(args.get(1))) : contentType(file);
                 yield new RequestBody(read(file), type);
             }
+            case "bytes" -> {
+                Path file = path(in, args, name);
+                String type = args.size() > 1 ? String.valueOf(in.evaluate(args.get(1))) : contentType(file);
+                try {
+                    yield new BinaryBody(Files.readAllBytes(file), type);
+                } catch (IOException e) {
+                    throw new RuntimeException("Cannot read " + file + ": " + e.getMessage(), e);
+                }
+            }
+            case "base64Bytes" -> {
+                if (args.isEmpty()) throw new RuntimeException("base64Bytes(text [, type]) needs the base64 text");
+                Object text = in.evaluate(args.get(0));
+                if (text == null) throw new RuntimeException("base64Bytes(): the text is null");
+                String b64 = String.valueOf(text).replaceAll("\\s", "");
+                byte[] decoded;
+                try {
+                    decoded = b64.contains("-") || b64.contains("_")
+                            ? java.util.Base64.getUrlDecoder().decode(b64.replace("=", ""))
+                            : java.util.Base64.getDecoder().decode(b64);
+                } catch (IllegalArgumentException e) {
+                    throw new RuntimeException("base64Bytes(): not base64: " + e.getMessage());
+                }
+                String type = args.size() > 1 ? String.valueOf(in.evaluate(args.get(1))) : "application/octet-stream";
+                yield new BinaryBody(decoded, type);
+            }
+            case "timeout" -> {
+                Object v = args.isEmpty() ? null : in.evaluate(args.get(0));
+                yield new CallOptions(duration(v));
+            }
             case "readText" -> read(path(in, args, name));
             case "readJson" -> JSON.parse(read(path(in, args, name)));
             case "readCsv" -> csv(read(path(in, args, name)));
@@ -108,6 +139,16 @@ final class Builtins {
                 if (parts.length < 2) throw new RuntimeException("jwtClaims(): not a JWT");
                 yield JSON.parse(new String(java.util.Base64.getUrlDecoder().decode(parts[1].replace("=", "")), StandardCharsets.UTF_8));
             }
+            case "sha256Hex" -> {
+                Object v = in.evaluate(args.get(0));
+                if (v instanceof BinaryBody b) yield b.sha256();
+                yield java.util.HexFormat.of().formatHex(sha256(String.valueOf(v)));
+            }
+            case "es256KeyPair" -> es256KeyPair();
+            case "es256Sign" -> {
+                if (args.size() != 2) throw new RuntimeException("es256Sign(privateKey, text) takes two arguments");
+                yield es256Sign(String.valueOf(in.evaluate(args.get(0))), String.valueOf(in.evaluate(args.get(1))));
+            }
             case "urlEncode" -> encode(String.valueOf(in.evaluate(args.get(0))));
             case "urlParam" -> {
                 if (args.size() != 2) throw new RuntimeException("urlParam(url, name) takes two arguments");
@@ -116,6 +157,72 @@ final class Builtins {
             }
             default -> throw new RuntimeException("Unknown function " + name + "()");
         };
+    }
+
+    private static byte[] sha256(String text) {
+        try {
+            return java.security.MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8));
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /**
+     * A new P-256 key pair: {@code privateKey} (PKCS#8, PEM), {@code publicKey} (X.509, PEM), and the
+     * public point as protocols send it, base64url: {@code x}, {@code y} (a JWK's) and {@code point}
+     * (uncompressed, {@code 04 || x || y}).
+     */
+    private static Map<String, Object> es256KeyPair() {
+        try {
+            java.security.KeyPairGenerator g = java.security.KeyPairGenerator.getInstance("EC");
+            g.initialize(new java.security.spec.ECGenParameterSpec("secp256r1"));
+            java.security.KeyPair pair = g.generateKeyPair();
+            java.security.interfaces.ECPublicKey pub = (java.security.interfaces.ECPublicKey) pair.getPublic();
+            byte[] x = unsigned(pub.getW().getAffineX(), 32);
+            byte[] y = unsigned(pub.getW().getAffineY(), 32);
+            byte[] point = new byte[65];
+            point[0] = 4;
+            System.arraycopy(x, 0, point, 1, 32);
+            System.arraycopy(y, 0, point, 33, 32);
+            java.util.Base64.Encoder b64url = java.util.Base64.getUrlEncoder().withoutPadding();
+            Map<String, Object> out = new java.util.LinkedHashMap<>();
+            out.put("privateKey", pem("PRIVATE KEY", pair.getPrivate().getEncoded()));
+            out.put("publicKey", pem("PUBLIC KEY", pub.getEncoded()));
+            out.put("x", b64url.encodeToString(x));
+            out.put("y", b64url.encodeToString(y));
+            out.put("point", b64url.encodeToString(point));
+            return out;
+        } catch (java.security.GeneralSecurityException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /** ECDSA P-256 with SHA-256 of {@code text}, as {@code r || s} (64 bytes, as JWS's ES256), base64url without padding. */
+    private static String es256Sign(String privateKeyPem, String text) {
+        try {
+            String b64 = privateKeyPem.replaceAll("-----[A-Z ]+-----", "").replaceAll("\\s", "");
+            java.security.PrivateKey key = java.security.KeyFactory.getInstance("EC")
+                    .generatePrivate(new java.security.spec.PKCS8EncodedKeySpec(java.util.Base64.getDecoder().decode(b64)));
+            java.security.Signature sig = java.security.Signature.getInstance("SHA256withECDSAinP1363Format");
+            sig.initSign(key);
+            sig.update(text.getBytes(StandardCharsets.UTF_8));
+            return java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(sig.sign());
+        } catch (IllegalArgumentException | java.security.GeneralSecurityException e) {
+            throw new RuntimeException("es256Sign(): the private key is not a P-256 key in PKCS#8 PEM (" + e.getMessage() + ")");
+        }
+    }
+
+    private static byte[] unsigned(java.math.BigInteger n, int size) {
+        byte[] raw = n.toByteArray();
+        byte[] out = new byte[size];
+        int copy = Math.min(raw.length, size);
+        System.arraycopy(raw, raw.length - copy, out, size - copy, copy);
+        return out;
+    }
+
+    private static String pem(String type, byte[] der) {
+        return "-----BEGIN " + type + "-----\n" + java.util.Base64.getMimeEncoder(64, "\n".getBytes(StandardCharsets.UTF_8)).encodeToString(der)
+                + "\n-----END " + type + "-----\n";
     }
 
     static Object stringMethod(String s, String method, List<Object> a, int line) {
@@ -178,7 +285,7 @@ final class Builtins {
 
     private static Path path(Interpreter in, List<ExpressionNode> args, String fn) {
         if (args.isEmpty()) throw new RuntimeException(fn + "(path) needs a path");
-        return in.getContext().getScriptDir().resolve(String.valueOf(in.evaluate(args.get(0)))).normalize();
+        return in.getContext().file(String.valueOf(in.evaluate(args.get(0))), fn);
     }
 
     private static String read(Path file) {
@@ -187,6 +294,24 @@ final class Builtins {
         } catch (IOException e) {
             throw new RuntimeException("Cannot read " + file + ": " + e.getMessage(), e);
         }
+    }
+
+    /** A timeout as a script writes it: a number of milliseconds, or "500ms", "30s", "2m". */
+    static java.time.Duration duration(Object v) {
+        if (v instanceof Number n && n.longValue() > 0) return java.time.Duration.ofMillis(n.longValue());
+        if (v instanceof String s) {
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile("\\s*(\\d+)\\s*(ms|s|m)?\\s*").matcher(s);
+            if (m.matches() && Long.parseLong(m.group(1)) > 0) {
+                long n = Long.parseLong(m.group(1));
+                String unit = m.group(2) == null ? "ms" : m.group(2);
+                return switch (unit) {
+                    case "s" -> java.time.Duration.ofSeconds(n);
+                    case "m" -> java.time.Duration.ofMinutes(n);
+                    default -> java.time.Duration.ofMillis(n);
+                };
+            }
+        }
+        throw new RuntimeException("timeout() takes milliseconds (timeout(40000)) or a duration like \"40s\", not " + v);
     }
 
     static String encode(String s) {
@@ -220,6 +345,18 @@ final class Builtins {
             case "txt", "properties" -> "text/plain; charset=utf-8";
             case "md" -> "text/markdown; charset=utf-8";
             case "svg" -> "image/svg+xml";
+            case "png" -> "image/png";
+            case "jpg", "jpeg" -> "image/jpeg";
+            case "gif" -> "image/gif";
+            case "webp" -> "image/webp";
+            case "avif" -> "image/avif";
+            case "ico" -> "image/x-icon";
+            case "pdf" -> "application/pdf";
+            case "zip" -> "application/zip";
+            case "gz" -> "application/gzip";
+            case "mp4" -> "video/mp4";
+            case "mp3" -> "audio/mpeg";
+            case "woff2" -> "font/woff2";
             case "html", "htm" -> "text/html; charset=utf-8";
             case "css" -> "text/css";
             case "xml" -> "application/xml";

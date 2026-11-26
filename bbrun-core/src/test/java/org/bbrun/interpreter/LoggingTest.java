@@ -163,7 +163,7 @@ class LoggingTest {
         assertTrue(joined.isSuccess(), joined.errorMessage());
         ExecutionResult refused = bbrun("").execute(script("let a = [1] + 2\n"), new LogCollector());
         assertFalse(refused.isSuccess());
-        assertTrue(refused.errorMessage().contains("+ adds numbers, joins strings or joins lists, not a list and long"),
+        assertTrue(refused.errorMessage().contains("+ adds numbers, joins strings, lists or objects, not a list and long"),
                 refused.errorMessage());
     }
 

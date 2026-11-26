@@ -150,7 +150,7 @@ public class RoutedMockResourceHandler implements ResourceHandler, ResourceConte
         ctx.setVariable("body", body);
         ctx.setVariable("params", Map.of());
         ctx.setVariable("query", Map.of());
-        ctx.setVariable("headers", headers != null ? Map.copyOf(headers) : Map.of());
+        ctx.setVariable("headers", RequestHeaders.ignoringCase(headers));
         return ctx;
     }
 

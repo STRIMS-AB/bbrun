@@ -78,12 +78,14 @@ latest lines (`dropped()` counts the older ones).
 | Value     | Examples                         |
 | --------- | -------------------------------- |
 | Number    | `42`, `-1`, `3.14` (integers and doubles) |
-| String    | `"double quoted"`, `'single quoted'`; escapes `\n`, `\t`, `\r`, `\"`, `\'`, `\\` |
+| String    | `"double quoted"`, `'single quoted'`; escapes `\n`, `\t`, `\r`, `\"`, `\'`, `\\`; `${expression}` inside is filled in (see [Strings](#strings-and-expressions-inside-them)) |
 | Boolean   | `true`, `false`                  |
 | Null      | `null`                           |
 | Object    | `{ "id": "pi_1", "amount": 100 }` |
 | Array     | `["a", "b", "c"]`, `[1, 2, 3]`    |
 | Response  | result of any resource call, see [Response](#response) |
+| Bytes     | a file's or a decoded text's raw bytes: `bytes("logo.png")`, see [Bytes](#bytes-files-that-are-not-text) |
+| WebSocket | an open socket: `api.websocket("/path")`, see [WebSockets](#websockets) |
 
 Numbers are stored as Java `long` when whole and `double` otherwise; arithmetic
 follows Java semantics (`5 / 2` is `2.5`, `5 == 5.0` is `true`).
@@ -91,10 +93,26 @@ follows Java semantics (`5 / 2` is `2.5`, `5 == 5.0` is `true`).
 Objects and arrays are JSON-ish: object keys are quoted strings (`"key"`), values
 are expressions. Trailing commas are allowed.
 
+### Strings and expressions inside them
+
+Every string fills in its `${expression}`s, wherever it is written: a call's path, a `let`,
+an object's value, a `print`, an assertion's message.
+
+```bbrun
+let path = "/orders/${order.id}/items"
+print "${items.length} items, ${total * 1.2} with tax"
+let note = {"text": "order ${order.id} is ${order.status}"}
+```
+
+Inside the braces goes any expression. A string is filled in with its text, a number or
+boolean as written, an object or list as JSON, and `null` as nothing. Inside a `"..."`
+string, write the expression's own strings with single quotes (`"${find(items, 'sku', 'a1').qty}"`),
+as a `"` ends the string. `\${` keeps a `${` as it is: `"\${id}"` is the text `${id}`.
+
 ## Variables
 
-Declared with `let`; names are `[a-zA-Z_][a-zA-Z0-9_]*`. There is **no assignment
-operator** outside the initial `=`; a `let` of a name that exists declares it anew,
+Declared with `let`; names are `[a-zA-Z_][a-zA-Z0-9_]*`. `name = value` sets a
+variable again (as `let` does), and a `let` of a name that exists declares it anew,
 which is how a loop keeps what it found:
 
 ```bbrun
@@ -113,7 +131,27 @@ let count = 3
 let meta = { "tags": ["a", "b"], "nested": { "x": 1 } }
 ```
 
-There is no scope: variables are visible from the point of declaration onward.
+There is no block scope: variables are visible from the point of declaration onward,
+in a step and after it. A [function](#functions) is the exception: its parameters and
+what it declares are its own.
+
+#### Setting a field or an item
+
+`=` also sets a field of an object or an item of a list, at any depth:
+
+```bbrun
+let order = {"status": "new", "items": [{"sku": "a1", "qty": 1}]}
+order.status = "paid"
+order.items[0].qty = 3
+order.items[1] = {"sku": "b2", "qty": 1}   // the index after the last adds an item
+order["gift note"] = "Happy birthday"
+response.body.total = 0                    // a response's body is an object like any other
+```
+
+The variable must exist (`let order = {}` first), and so must each object on the way:
+`order.address.city = "Berlin"` fails while `order.address` is `null`. An index past the
+next one fails. Objects are shared, not copied: after `let copy = order`, setting
+`copy.status` changes `order` too; `let copy = order + {}` is a copy (one level deep).
 
 ## Operators & expressions
 
@@ -135,8 +173,19 @@ Precedence, highest first:
 #### Joining lists
 
 `list + list` is a new list with both, in order: `let seen = seen + [id]` keeps a list
-growing in a loop. `+` adds numbers and joins strings (a string on either side) or
-lists; anything else (`[1] + 2`, `null + 1`) fails the script with what it was given.
+growing in a loop. `+` adds numbers and joins strings (a string on either side), lists or objects;
+anything else (`[1] + 2`, `null + 1`) fails the script with what it was given.
+
+#### Merging objects
+
+`object + object` is a new object with the left's fields, then the right's over them
+(one level deep); neither side changes. A form that differs from another in a few fields:
+
+```bbrun
+let base = {"currency": "EUR", "customer": me.id}
+customersApi.post("/orders", base + {"amount": 1250})
+customersApi.post("/orders", base + {"amount": 0, "currency": "SEK"})
+```
 
 #### String concatenation
 
@@ -186,6 +235,9 @@ print "  x  ".trim()               // "x"
 | `headers({...})` | headers for one call, passed as an argument of the call |
 | `form({...})` | a URL-encoded form body (`application/x-www-form-urlencoded`) |
 | `file(path [, contentType])` | a text file as the body, its content type from its extension |
+| `bytes(path [, contentType])` | a file's raw bytes as the body (an image, a PDF), its content type from its extension; see [Bytes](#bytes-files-that-are-not-text) |
+| `base64Bytes(text [, contentType])` | the bytes a base64 text holds, as a body (`response.bytes` of a download, sent again) |
+| `timeout(ms)` | how long one call may wait for its answer, passed as an argument of the call: `timeout(40000)` or `timeout("40s")` |
 | `readText(path)`, `readJson(path)`, `readCsv(path)` | a file's text, its JSON, or its CSV rows (lists of string cells; quoted cells may hold commas, quotes and line breaks) |
 | `parseJson(text)`, `toJson(value)` | JSON text to a value, and back |
 | `keys(object)` | an object's keys |
@@ -195,9 +247,14 @@ print "  x  ".trim()               // "x"
 | `urlEncode(text)` | `text` encoded for a URL path or query |
 | `base64Encode(text)`, `base64Decode(text)` | Base64 (either alphabet, padding optional, when decoding) |
 | `jwtClaims(token)` | the claims of a JWT, not verified |
+| `sha256Hex(text)` | the SHA-256 of the text's UTF-8 bytes, in hex; of bytes (`bytes(...)`), of the bytes themselves |
+| `es256KeyPair()` | a new P-256 key pair: `privateKey` (PKCS#8 PEM), `publicKey` (X.509 PEM), and the public point base64url as `x`, `y` (a JWK's) and `point` (uncompressed, `04 ‖ x ‖ y`) |
+| `es256Sign(privateKey, text)` | ECDSA P-256 with SHA-256 of the text, as `r ‖ s` (64 bytes, JWS's ES256), base64url without padding: a request a device or a webhook signs |
 
 Paths given to `file`, `readText`, `readJson`, `readCsv` and `include` are relative
-to the folder of the script that names them. An unknown function is an error.
+to the folder of the script that names them. An unknown function is an error. A Java host may
+limit what `env` answers and where files are read from, or turn files off
+([embedding](embedding.md#scripts-the-host-did-not-write)).
 | `respond(status, body)` / `respond(status, body, headers)` | **mock handler scripts only**: sets the mock response (see below); `return <expr>` is the simpler status-200 form |
 
 ## Statements
@@ -227,17 +284,37 @@ get customersApi."/customers/${id}"
 delete ordersApi."/orders/o_y"
 ```
 
-Paths are real wire paths. Quote them and use `${expr}` for interpolation:
+Paths are real wire paths. Quote them and use `${...}` for interpolation:
 
 ```bbrun
 paymentsApi.get("/services/partners/${partnerId}/balances/${currency}")
+paymentsApi.get("/orders/${order.items[0].id}")
+```
+
+`${...}` takes any expression (`${order.items[0].id}`, `${page + 1}`); a missing member
+or an index out of range is empty. It works in every string, not only in a call
+([Strings](#strings-and-expressions-inside-them)).
+
+A path may also be a whole address, `https://...`: the call goes there, as an answer
+handed it (a `Location`, a download address, a next page). The resource's credentials (its
+configured `auth` and `headers`, and what `authenticate` set) go with it only when the
+address is on the resource's own origin (same scheme, host and port); the call's own
+`headers({...})` go wherever it goes.
+
+```bbrun
+files.put("/files/logo.png", bytes("logo.png"))
+let address = response.body.publicUrl            // https://cdn.example.com/...
+files.get(address)                              // no credentials: another origin
 ```
 
 #### Non-HTTP resources
 
-`file`, `sql`, `queue` and `email` resources exist only in-process. All
-arguments are evaluated (string arguments get `${expr}` interpolation); all
-operations return a `response` whose body you can inspect or assert on.
+`file`, `queue` and `email` resources exist only in-process. A `sql` resource is
+a real database when the environment names its `engine` (`postgresql`, `mysql`,
+`mariadb`, `sqlserver`, `oracle`, `h2`) with `host`, `port` and `database`, and an
+embedded H2 database made from `data` when it does not. All arguments are evaluated
+(string arguments get `${expr}` interpolation); all operations return a `response`
+whose body you can inspect or assert on.
 
 ```bbrun
 // file — root directory comes from the config `dir`
@@ -246,12 +323,12 @@ fileStore.put("reports/daily.json", { "day": "…" }) // persists JSON (or raw t
 assert fileStore.list("reports").length == 1       // array of {name, path, size}
 fileStore.delete("reports/daily.json")             // status 200 / 404
 
-// sql — in-memory, seeded from the config `data` map (table -> rows)
-let rows = ordersDb.query("select * from orders where status = 'pending'")
+// sql — values through ? marks, never into the SQL text
+let rows = ordersDb.query("select * from orders where status = ?", ["pending"])
 let byTotal = ordersDb.query("select * from orders order by total desc limit 2")
-let res = ordersDb.execute("insert into orders (id, status) values ('ord_9', 'pending')")
+let res = ordersDb.execute("insert into orders (id, status) values (?, ?)", ["ord_9", "pending"])
 assert res.affectedRows == 1
-assert res.lastInsertedId != null
+// a script run as a function: one transaction per database, committed when it ends well
 
 // queue — in-memory FIFO, shared per resource name for a run
 jobsQueue.send({ "job": "invoice_1550", "amount": 1550 })
@@ -319,6 +396,10 @@ assert response.body.amount > 0 : "amount must be positive"
 warn  response.body.amount < 10000               // warning if false, script continues
 ```
 
+The message after `:` is any expression, evaluated only when the assertion fails:
+`assert left == 0 : left + " messages left, of " + sent` or `: "${left} left"`. The same
+holds for `warn`.
+
 A failed assertion says what failed: its message (or `Assertion failed`), the line
 and the expression as written, the value found for a comparison, and the last
 response: `amount must be positive (line 2: response.body.amount > 0); got -5; last
@@ -380,23 +461,120 @@ api.get("/me")
 ```
 
 Arguments of an HTTP call after the path are its body and its options, in any order:
-`headers({...})` adds headers to that call only (they win over the resource's), and a
-body made by `form({...})` or `file(path)` is sent as it is, with its content type.
-Any other body is sent as JSON.
+`headers({...})` adds headers to that call only (they win over the resource's),
+`timeout(ms)` sets how long it may wait, and a body made by `form({...})`, `file(path)`
+or `bytes(path)` is sent as it is, with its content type. Any other body is sent as JSON.
 
 ```bbrun
 assets.post("/upload?key=logo.svg", file("fixtures/logo.svg"))
 assets.get("/files/logo.svg", headers({ "Accept-Language": "de", "If-None-Match": etag }))
+metrics.get("/points?waitSeconds=30", timeout(40000))
 ```
 
 Response header names are case-insensitive: `response.headers.location`,
-`response.headers["content-type"]`.
+`response.headers["content-type"]`. `response.headers` has a header's first value;
+`response.headerValues` has all of them, as a list: `response.headerValues["set-cookie"]`.
+
+#### Timeouts
+
+A call waits 15 seconds for its answer by default, then fails the script with what it
+waited for. A resource that answers slowly by design (a long poll, a report) sets its own
+wait in the configuration, as `30s`, `500ms`, `2m` or a number of milliseconds; one call
+sets its own with `timeout(...)`, which wins:
+
+```yaml
+resources:
+  metrics: { baseUrl: "https://metrics.example.com/api", timeout: 45s }
+```
+
+#### Bytes: files that are not text
+
+`file(path)` reads a file as text; an image, a PDF or an archive goes with `bytes(path)`,
+exactly as it is on disk. An answer keeps the bytes it came with, whatever its content:
+
+```bbrun
+let logo = bytes("fixtures/logo.png")            // image/png, from the extension
+assets.put("/files/logo.png", logo)
+assets.get("/files/logo.png", headers({ "Accept": "image/png" }))
+assert response.headers["content-type"] == "image/png"
+assert response.size == logo.size                // bytes received
+assert response.sha256 == logo.sha256            // the same bytes, by their SHA-256
+assets.put("/files/copy.png", base64Bytes(response.bytes, "image/png"))   // sent on again
+```
+
+Bytes have `size`, `sha256` (hex), `base64` and `contentType`. `response.body` stays the
+answer as text (or JSON), so a binary answer's body is not meant to be read. A mock
+resource reads bytes as their base64 text.
+
+### WebSockets
+
+`resource.websocket(path)` opens a WebSocket on an HTTP resource: at its base URL with
+`ws://` for `http://` and `wss://` for `https://` (or at a whole address), with the
+resource's credentials and the call's `headers({...})`, like any call. Its answer is
+`101` and its value the open socket. A server that refuses answers as HTTP does
+(`401`, `403`, `426`...): `response.status` and `response.body` are that answer, and the
+value is its body. So check `response.status` before using the socket.
+
+```bbrun
+let ws = queues.websocket("/queues/orders/subscribe?max=5")
+assert response.status == 101
+let m = ws.receive(5000)                         // the next message, or null after 5 s
+assert m.type == "message"
+ws.send({"type": "ack", "id": m.id})             // an object goes as JSON, a string as it is
+assert ws.receive(1000) == null : "nothing more"
+ws.close()
+assert ws.open == false
+```
+
+| Of a socket | |
+| --- | --- |
+| `ws.receive(ms)` | the next message the server sent, waiting at most `ms` (or `"5s"`; 5 s when left out): JSON as an object, other text as it is, a binary message as base64; `null` when none came in time or the socket is closed |
+| `ws.send(value)` | sends a text message: a string as it is, anything else as JSON |
+| `ws.close()` | closes it normally (1000) |
+| `ws.open` | `true` until either side closed it |
+| `ws.closeCode`, `ws.closeReason` | how it was closed (`1008`, `"No queue orders/x"`), `null` while open |
+
+Subprotocols are offered with `headers({"Sec-WebSocket-Protocol": "q10, bearer.<token>"})`.
+Messages wait in order until `receive` takes them; pings are answered by themselves. A
+socket the script leaves open is closed when it ends. Every `receive`, `send` and
+`close` is a `CALL` line of the log; only the opening counts as a request.
 
 ### `print`
 
 ```bbrun
 print "sandbox ready in " + latency + "ms"
 ```
+
+### Functions
+
+```bbrun
+function orderFor(customer, lines) {
+    let total = 0
+    for line in lines {
+        total = total + line.price * line.qty
+    }
+    shop.post("/orders", {"customer": customer, "lines": lines, "total": total})
+    assert response.status == 201 : "order for ${customer}: ${response.status}"
+    return response.body
+}
+
+let order = orderFor("cus_1", [{"sku": "a1", "price": 5, "qty": 2}])
+assert order.total == 10
+```
+
+- `function name(a, b) { ... }` declares a function; `return value` ends it with its
+  value (without a `return`, its value is `null`). A script's functions are known from its
+  first line, and so are those of a file it `include`s, from the include on: a library of
+  steps is a file of functions.
+- Its parameters and the variables it declares are its own: they do not change the
+  script's variables of the same name, and are gone when it returns. It reads the
+  script's variables, and the objects it is given are the caller's: setting a field of one
+  changes it for the caller too.
+- Calls inside it set the script's `response`, as calls anywhere do; `step`, `cleanup`
+  and `assert` work inside it as outside.
+- It is called with as many arguments as it has parameters, or the script fails. A
+  function may call itself, up to 200 calls deep.
+- A function of the script wins over a built-in function of the same name.
 
 ### Conditionals
 
@@ -530,8 +708,15 @@ Every resource dispatch updates the implicit `response` variable:
 | --------- | ------- |
 | `response.status` | HTTP status code (or `201`/`200` for mocks) |
 | `response.body`   | decoded payload (object, array, string, number, or `null`) |
-| `response.headers`| response headers as an object |
+| `response.headers`| response headers as an object: each header's first value |
+| `response.headerValues` | every value of each header, as lists: `response.headerValues["set-cookie"]` |
 | `response.time`   | request duration in ms |
+| `response.bytes`  | the body exactly as it came, in base64 |
+| `response.size`   | the body's size in bytes |
+| `response.sha256` | the SHA-256 of the body's bytes, in hex (compare with a file's: `bytes(path).sha256`) |
+
+An answer that was not bytes on a wire (a mock's, a database's) has the bytes of its
+body as text (or JSON).
 
 A mock resource answers from optional configured `routes` (see `README.md` §5,
 "Mock Routes"): `verb + path` — with `{param}` placeholders — mapped to a response
@@ -599,7 +784,7 @@ See `README.md` §5 for the full concept. In short:
 ```antlr
 script          : statement* EOF ;
 
-statement       : typedDeclaration | variableDecl
+statement       : functionDecl | typedDeclaration | variableDecl | assignStatement
                 | verbRequestStatement | mapStatement
                 | validateStatement | assertStatement | warnStatement
                 | printStatement | ifStatement | forStatement | returnStatement
@@ -615,6 +800,10 @@ includeStatement: 'include' STRING ;
 typedDeclaration: IDENTIFIER IDENTIFIER '=' expression
                 | IDENTIFIER '[' ']' IDENTIFIER '=' expression ;
 variableDecl    : 'let' IDENTIFIER '=' expression ;
+assignStatement : IDENTIFIER ('.' IDENTIFIER | '[' expression ']')* '=' expression ;
+functionDecl    : 'function' IDENTIFIER '(' (IDENTIFIER (',' IDENTIFIER)*)? ')' block ;
+assertStatement : 'assert' expression (':' expression)? ;
+warnStatement   : 'warn' expression (':' expression)? ;
 mapStatement    : 'map' expression 'using' STRING ('as' IDENTIFIER)? ;
 validateStatement: 'validate' expression 'as' IDENTIFIER (':' STRING)? ;
 ifStatement     : 'if' expression block ('else' 'if' expression block)* ('else' block)? ;
@@ -639,7 +828,7 @@ expression      : primary
 Reserved words: `use`, `let`, `map`, `validate`, `as`, `assert`, `warn`,
 `print`, `if`, `else`, `for`, `in`, `break`, `return`, `abort`, `true`, `false`,
 `null`, `matches`, `contains`, `not`, `and`, `or`, `get`, `post`, `put`,
-`patch`, `delete`, `to`, `goal`, `step`, `cleanup`, `include`.
+`patch`, `delete`, `to`, `goal`, `step`, `cleanup`, `include`, `function`.
 
 Operation names such as `query`, `execute`, `send`, `receive`, `peek`, `list`,
 `outbox` are **not** reserved: expression `.` + keyword is only matched in

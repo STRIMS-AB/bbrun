@@ -332,6 +332,23 @@ public class MockConfigurationTest {
     }
 
     @Test
+    void aMockReadsRequestHeadersInAnyCase() {
+        ResourceDefinition def = new ResourceDefinition(
+                "stockApi", "mock", null, null, null, null,
+                List.of(new MockRoute(Set.of("post"), "/reservations", 201, null,
+                        null, "{ \"txId\": headers[\"x-transaction-id\"] }", null, Map.of(),
+                        "headers[\"X-TRANSACTION-ID\"] != null")));
+
+        ResponseObject resp = context(def).invoke("stockApi", "post", List.of("/reservations", Map.of()),
+                Map.of("X-Transaction-Id", "tx_1"));
+
+        assertEquals(201, resp.status());
+        @SuppressWarnings("unchecked")
+        Map<String, Object> body = (Map<String, Object>) resp.body();
+        assertEquals("tx_1", body.get("txId"));
+    }
+
+    @Test
     void whenConditionFallsBackToLifecycleWhenFalsy() {
         ResourceDefinition def = new ResourceDefinition(
                 "customersApi", "mock", null, null, null, null,

@@ -96,8 +96,9 @@ public class ConfigLoader {
                         String dir = rData.get("dir") != null ? resolvePath(String.valueOf(rData.get("dir")), baseDir) : null;
                         Object seed = rData.get("data");
                         String from = (String) rData.get("from");
+                        Map<String, Object> connection = connectionFields(rName, type, rData);
 
-                        resources.put(rName, new ResourceDefinition(rName, type, baseUrl, headers, auth, mapping, routes, dir, seed, from, mockKind));
+                        resources.put(rName, new ResourceDefinition(rName, type, baseUrl, headers, auth, mapping, routes, dir, seed, from, mockKind, connection));
                     }
                 }
                 environments.put(envName, new EnvironmentConfig(envName, resources));
@@ -132,7 +133,27 @@ public class ConfigLoader {
             throw new ConfigurationException("'logging' is a map: logging: { dir: logs }");
         }
 
-        return new BBRunConfig(version, defaultEnv, environments, drefConfig, baseDir, logDir);
+        return new BBRunConfig(version, defaultEnv, environments, drefConfig, baseDir, logDir, libraries(root));
+    }
+
+    /**
+     * {@code libraries}: what the bbrun command adds to its classpath for the services it opens
+     * (a database's driver, a connector): Maven coordinates, a jar or a folder of jars.
+     */
+    private static List<String> libraries(Map<String, Object> root) {
+        Object value = root.get("libraries");
+        if (value == null) return List.of();
+        if (!(value instanceof List<?> list)) {
+            throw new ConfigurationException("'libraries' is a list: libraries: [com.mysql:mysql-connector-j:9.4.0, drivers/]");
+        }
+        List<String> libraries = new ArrayList<>();
+        for (Object entry : list) {
+            if (!(entry instanceof String text) || text.isBlank()) {
+                throw new ConfigurationException("A library is Maven coordinates (group:artifact:version), a jar or a folder of jars, not " + entry);
+            }
+            libraries.add(text.trim());
+        }
+        return libraries;
     }
 
     public static BBRunConfig emptyConfig() {
@@ -296,6 +317,46 @@ public class ConfigLoader {
             p = baseDir.resolve(p).normalize();
         }
         return p.toString();
+    }
+
+    /**
+     * The fields of a sql, queue or email resource that bbrun does not read itself, handed to
+     * iconn as they are written: a real service's connection ({@code engine}, {@code host},
+     * {@code port}, {@code database}, credentials...), or whatever a connector a library adds
+     * reads. Null when there are none: then the resource is local (an embedded database, a
+     * queue in memory, a mailbox that keeps what is sent).
+     */
+    private static Map<String, Object> connectionFields(String rName, String type, Map<String, Object> rData) {
+        if (type == null || "http".equals(type)) {
+            // An HTTP service's own field: how long a call may wait for its answer ("30s", "500ms", or ms)
+            Object timeout = rData.get("timeout");
+            if (timeout == null) return null;
+            if (!(timeout instanceof Number) && !String.valueOf(timeout).trim().matches("\\d+\\s*(ms|s|m)?")) {
+                throw new ConfigurationException("Resource '" + rName + "' has timeout " + timeout
+                        + ": write it as 30s, 500ms, 2m, or a number of milliseconds");
+            }
+            return Map.of("timeout", timeout);
+        }
+        if (!List.of("sql", "database", "queue", "email").contains(type)) return null;
+        Map<String, Object> fields = new LinkedHashMap<>();
+        rData.forEach((field, value) -> {
+            if (!ResourceDefinition.OWN_FIELDS.contains(field) && value != null) fields.put(field, value);
+        });
+        if (fields.isEmpty()) return null;
+        if (!fields.containsKey("engine")) {
+            String what = "queue".equals(type) ? "queue (kafka, rabbitmq…)" : "email".equals(type) ? "mail server"
+                    : "database (postgresql, mysql, mariadb, sqlserver, oracle, h2)";
+            throw new ConfigurationException("Resource '" + rName + "' has " + String.join(", ", fields.keySet())
+                    + " but no engine: a real " + what + " names its engine; a local one has only "
+                    + ("email".equals(type) ? "from" : "queue".equals(type) ? "its type" : "data"));
+        }
+        if (rData.containsKey("data")) {
+            String kind = "queue".equals(type) ? "queue" : "email".equals(type) ? "mail server" : "database";
+            throw new ConfigurationException("Resource '" + rName + "' is a real " + kind + " (engine "
+                    + fields.get("engine") + ") and has data: bbrun never writes seed data into a real service;"
+                    + " keep data for the local one of a local environment");
+        }
+        return fields;
     }
 
     public static String interpolateEnvVars(String text) {

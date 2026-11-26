@@ -1,5 +1,6 @@
 package org.bbrun.cli;
 
+import org.bbrun.load.CallStats;
 import org.bbrun.load.LiveStats;
 import org.bbrun.load.LoadSample;
 import org.bbrun.load.LoadTestConfig;
@@ -157,7 +158,7 @@ public class LoadTestReporter {
         out.println(color(DIM, "    Iterations    ") + pad(report.total()) + color(DIM, "   (" + fmt(report.iterationsPerSec()) + " /s)"));
         out.println(color(DIM, "    Succeeded     ") + pad(report.succeeded()) + color(GREEN, "  \u2714 " + fmt(rate) + "%"));
         out.println(color(DIM, "    Failed        ") + pad(report.failed()) + color(report.failed() > 0 ? RED : DIM, "  \u2716 " + fmt(100 - rate) + "%"));
-        out.println(color(DIM, "    HTTP requests ") + pad(report.totalRequests()) + color(DIM, "   (" + fmt(report.requestsPerSec()) + " /s)"));
+        out.println(color(DIM, "    Requests      ") + pad(report.totalRequests()) + color(DIM, "   (" + fmt(report.requestsPerSec()) + " /s)"));
 
         out.println();
         out.println(color(BOLD + CYAN, "  Latency (ms)"));
@@ -166,12 +167,77 @@ public class LoadTestReporter {
         out.println(color(DIM, "    p95  ") + paintLatency(report.p95Ms()) + color(DIM, "  p99  ") + paintLatency(report.p99Ms())
                 + color(DIM, "  max  ") + paintLatency(report.maxLatencyMs()));
 
+        if (!report.calls().isEmpty()) {
+            out.println();
+            out.println(color(BOLD + CYAN, "  Calls (ms)") + color(DIM, "   each call on its own; an iteration's latency mixes them"));
+            int shown = 0;
+            for (CallStats c : report.calls()) {
+                if (shown++ == 20) {
+                    out.println(color(DIM, "    ... and " + (report.calls().size() - 20) + " more; --out writes them all"));
+                    break;
+                }
+                String name = c.resource() + " " + c.operation() + (c.path() == null ? "" : " " + c.path());
+                if (name.length() > 44) name = name.substring(0, 43) + "\u2026";
+                out.println("    " + String.format(Locale.ROOT, "%-44s", name) + color(DIM, " n ") + pad(c.n())
+                        + (c.failed() > 0 ? color(RED, "  \u2716 " + c.failed()) : "")
+                        + color(DIM, "  p50 ") + paintLatency(c.p50Ms()) + color(DIM, "p95 ") + paintLatency(c.p95Ms())
+                        + color(DIM, "p99 ") + paintLatency(c.p99Ms()) + color(DIM, "max ") + paintLatency(c.maxMs()));
+            }
+        }
+
         if (report.failed() > 0) {
             out.println();
             out.println(color(BOLD + RED, "  Failures"));
             showFailures(report, 10);
         }
         out.println();
+    }
+
+    /**
+     * The run as the JSON object {@code --out} writes, to compare one run with another: the
+     * summary, the latency of iterations, and each call. Written field by field (a native
+     * build cannot read records).
+     */
+    static java.util.Map<String, Object> reportJson(LoadTestReport r, LoadTestConfig config) {
+        java.util.Map<String, Object> run = new java.util.LinkedHashMap<>();
+        run.put("script", config.script() == null ? null : config.script().getFileName().toString());
+        run.put("users", r.users());
+        run.put("iterations", config.iterations());
+        run.put("duration", config.duration() == null ? null : config.duration().toMillis());
+        run.put("finishedAt", java.time.Instant.now().toString());
+        run.put("elapsedMs", r.elapsedMs());
+        run.put("total", r.total());
+        run.put("succeeded", r.succeeded());
+        run.put("failed", r.failed());
+        run.put("requests", r.totalRequests());
+        run.put("iterationsPerSec", r.iterationsPerSec());
+        run.put("requestsPerSec", r.requestsPerSec());
+        java.util.Map<String, Object> latency = new java.util.LinkedHashMap<>();
+        latency.put("avg", r.avgLatencyMs());
+        latency.put("p50", r.p50Ms());
+        latency.put("p90", r.p90Ms());
+        latency.put("p95", r.p95Ms());
+        latency.put("p99", r.p99Ms());
+        latency.put("max", r.maxLatencyMs());
+        run.put("iterationMs", latency);
+        java.util.List<Object> calls = new java.util.ArrayList<>();
+        for (CallStats c : r.calls()) {
+            java.util.Map<String, Object> call = new java.util.LinkedHashMap<>();
+            call.put("resource", c.resource());
+            call.put("operation", c.operation());
+            call.put("path", c.path());
+            call.put("n", c.n());
+            call.put("failed", c.failed());
+            call.put("avg", c.avgMs());
+            call.put("p50", c.p50Ms());
+            call.put("p90", c.p90Ms());
+            call.put("p95", c.p95Ms());
+            call.put("p99", c.p99Ms());
+            call.put("max", c.maxMs());
+            calls.add(call);
+        }
+        run.put("calls", calls);
+        return run;
     }
 
     private String[] render(LiveStats s) {

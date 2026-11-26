@@ -65,16 +65,48 @@ public class AstBuilder extends BBRunBaseVisitor<Object> {
 
     @Override
     public Object visitAssertStatement(BBRunParser.AssertStatementContext ctx) {
-        ExpressionNode condition = (ExpressionNode) visit(ctx.expression());
-        String message = ctx.STRING() != null ? stripQuotes(ctx.STRING().getText()) : null;
-        return new AssertNode(condition, message, ctx.getStart().getLine(), sourceText(ctx.expression()));
+        ExpressionNode condition = (ExpressionNode) visit(ctx.expression(0));
+        ExpressionNode message = ctx.expression().size() > 1 ? (ExpressionNode) visit(ctx.expression(1)) : null;
+        return new AssertNode(condition, message, ctx.getStart().getLine(), sourceText(ctx.expression(0)));
     }
 
     @Override
     public Object visitWarnStatement(BBRunParser.WarnStatementContext ctx) {
-        ExpressionNode condition = (ExpressionNode) visit(ctx.expression());
-        String message = ctx.STRING() != null ? stripQuotes(ctx.STRING().getText()) : null;
+        ExpressionNode condition = (ExpressionNode) visit(ctx.expression(0));
+        ExpressionNode message = ctx.expression().size() > 1 ? (ExpressionNode) visit(ctx.expression(1)) : null;
         return new WarnNode(condition, message, ctx.getStart().getLine());
+    }
+
+    @Override
+    public Object visitFunctionDecl(BBRunParser.FunctionDeclContext ctx) {
+        List<String> names = new ArrayList<>();
+        for (int i = 1; i < ctx.IDENTIFIER().size(); i++) {
+            String param = ctx.IDENTIFIER(i).getText();
+            if (names.contains(param)) {
+                throw new RuntimeException("Line " + ctx.getStart().getLine() + ": function " + ctx.IDENTIFIER(0).getText()
+                        + " names the parameter " + param + " twice");
+            }
+            names.add(param);
+        }
+        return new FunctionDeclNode(ctx.IDENTIFIER(0).getText(), List.copyOf(names), extractBlock(ctx.block()), ctx.getStart().getLine());
+    }
+
+    @Override
+    public Object visitAssignStatement(BBRunParser.AssignStatementContext ctx) {
+        List<AssignStep> steps = new ArrayList<>();
+        for (BBRunParser.AssignStepContext step : ctx.assignStep()) {
+            if (step.expression() != null) {
+                steps.add(new AssignStep(null, (ExpressionNode) visit(step.expression())));
+            } else {
+                steps.add(new AssignStep(step.IDENTIFIER() != null ? step.IDENTIFIER().getText() : step.keyword().getText(), null));
+            }
+        }
+        int to = ctx.assignStep().isEmpty() ? ctx.IDENTIFIER().getSymbol().getStopIndex()
+                : ctx.assignStep(ctx.assignStep().size() - 1).getStop().getStopIndex();
+        String target = ctx.getStart().getInputStream()
+                .getText(org.antlr.v4.runtime.misc.Interval.of(ctx.getStart().getStartIndex(), to));
+        return new AssignNode(ctx.IDENTIFIER().getText(), steps, (ExpressionNode) visit(ctx.expression()),
+                ctx.getStart().getLine(), target);
     }
 
     @Override

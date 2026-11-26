@@ -131,6 +131,46 @@ The engine can be shared by all the threads of a service. Each call to `execute`
 own variables and its own connections to the resources; nothing of one request is seen by
 another.
 
+## Databases and transactions
+
+A `type: sql` resource with an `engine` (`postgresql`, `mysql`, `mariadb`, `sqlserver`,
+`oracle`, `h2`) is a real database, opened by iconn through that engine's JDBC driver.
+PostgreSQL's, SQL Server's and H2's come with iconn. The service adds MySQL's, MariaDB's or
+Oracle's to its own build, as for any JDBC code; a missing one fails with the artifact to add
+(`org.bbrun.config.MissingLibraryException`, which names it):
+
+```xml
+<dependency>
+    <groupId>com.mysql</groupId>
+    <artifactId>mysql-connector-j</artifactId>
+    <version>9.4.0</version>
+</dependency>
+```
+
+The same goes for a connector for another kind of service (a queue on a broker, say): on the
+service's classpath, iconn finds it. `libraries` in `bbrun.yaml` is the `bbrun` command's
+way of adding them; `IntegrationEngine` leaves the classpath to the service.
+
+Connections come from a pool kept for the life of the process, one for each database and
+account (`poolSize`, 10 by default).
+
+Each call to `execute` is one unit of work. It has one transaction for each database the
+script uses, on one connection: the script reads what it wrote, nobody else does before the
+commit. When the script ends well, the engine commits each database, in the order the
+script first used them; when it fails, it rolls them all back. `result` then says so:
+
+- a commit that fails makes the result a failure, with no value and no status, whose
+  `errorMessage()` names the database that failed, the ones rolled back after it and the
+  ones already committed. The commits of several databases are not one atomic step;
+- calls to HTTP APIs, queues and mail are never undone.
+
+The script runs on the thread that calls `execute`. A service that keeps its own
+transaction, bound to that thread, around the call (and writes through a service of the
+host, say) commits it when `result.isSuccess()`, as the engine does for its own.
+
+A script run by the `bbrun` command (a scenario, a suite, a load test) commits each
+statement as it runs, since the services it tests must see what it wrote.
+
 ## Resources declared in Java
 
 Resources come from `bbrun.yaml`, from Java, or from both. One declared in Java replaces
@@ -183,6 +223,32 @@ assert limit == 500
 - A `ServiceException(status, message)` answers that status with `response.body.message`.
   Any other exception answers 500. The script decides what to do with it, as with any
   answer.
+
+## Scripts the host did not write
+
+A script sees more than its resources unless the host says otherwise: `env(name)` reads
+the process environment, and `file`, `readText`, `readJson`, `readCsv` and `include` read
+any path the process can read. That suits a script the service's own team wrote. A host
+that runs scripts of others (its customers, the users of a platform) narrows both when it
+builds the engine:
+
+```java
+IntegrationEngine engine = IntegrationEngine.create()
+        .env(Map.of("REGION", region))        // env() answers these values and no others
+        .files(Path.of("/srv/scripts"))       // files are read from this folder and below
+        .service("kfig", kfig)
+        .build();
+```
+
+| Call | What scripts then see |
+| --- | --- |
+| `env(Map<String, String>)` | `env(name)` answers the map's value, or its default. The process environment is never read; `Map.of()` leaves the default only. |
+| `files(Path)` | Files are read from the folder and below, and relative paths start there. A path that leaves it (`..`, an absolute path, a link that leads out) fails the script with `… is outside the folder scripts read files from here`. |
+| `noFiles()` | No file is read: the five fail with `scripts read no files here`. |
+
+The scripts of a mock resource's routes see the same as the script that calls them. A
+script has no statement to run a program or to open a connection of its own: with these
+two narrowed, what it reaches is its resources and the host's services.
 
 ## Following a run
 

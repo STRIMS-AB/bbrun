@@ -1,0 +1,49 @@
+// 11 - Functions, setting fields, merging objects, ${...} in any string
+//
+// A function takes parameters and returns a value; its own variables stay in it.
+// `=` sets a variable, or a field or an item of one. `object + object` merges.
+// Every string fills in its ${expression}s. An assert's message is an expression.
+//
+// Run: bbrun examples/reference/testing/_reference/tests/11-functions-and-objects.bbrun -c examples/reference/testing/_reference/bbrun.yaml
+
+goal "Orders are built from a base form and a few fields, by a function the steps share"
+
+// Known from the script's first line: it may be called above its declaration
+function createOrder(customer, lines) {
+    let total = 0
+    for line in lines {
+        total = total + line.price * line.qty
+    }
+    productsApi.post("/orders", base + {"customer": customer, "lines": lines, "total": total})
+    assert response.status == 201 : "creating the order for ${customer} answered ${response.status}"
+    return response.body
+}
+
+let base = {"currency": "EUR", "channel": "web"}
+
+step "An order is made from the base form and its lines" {
+    let order = createOrder("cus_1", [{"sku": "a1", "price": 5, "qty": 2}, {"sku": "b2", "price": 3, "qty": 1}])
+    assert order.total == 13
+    assert order.currency == "EUR"
+    assert total == null : "the function's variables are its own"
+    assert base == {"currency": "EUR", "channel": "web"} : "+ makes a new object; the base is unchanged"
+}
+
+step "Fields and items are set in place" {
+    let order = createOrder("cus_2", [{"sku": "a1", "price": 5, "qty": 1}])
+    order.status = "paid"
+    order.lines[0].qty = 4
+    order.lines[1] = {"sku": "c3", "price": 1, "qty": 1}
+    order["gift note"] = "Happy birthday"
+    assert order.lines.length == 2
+    assert order.lines[0].qty == 4
+    print "order ${order.id}: ${order.lines.length} lines, status ${order.status}"
+}
+
+step "Strings anywhere fill in their expressions" {
+    let id = "ord_9"
+    let path = "/orders/${id}"
+    assert path == "/orders/ord_9"
+    assert "${1 + 2} lines" == "3 lines"
+    assert "\${id}" == "$" + "{id}" : "a backslash keeps ${ as written"
+}

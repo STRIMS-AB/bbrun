@@ -63,7 +63,8 @@ public class MockResourceHandler implements ResourceHandler, ResourceContextAwar
     }
 
     @Override
-    public ResponseObject execute(String operation, List<Object> args, Map<String, String> customHeaders) {
+    public ResponseObject execute(String operation, List<Object> args, Map<String, String> requestHeaders) {
+        Map<String, String> customHeaders = RequestHeaders.ignoringCase(requestHeaders);
         String normalizedVerb = operation.toLowerCase(Locale.ROOT);
         String path = argString(args, 0);
         Object body = args.size() > 1 ? args.get(1) : null;
@@ -100,7 +101,7 @@ public class MockResourceHandler implements ResourceHandler, ResourceContextAwar
             cleanPath = path.substring(0, queryIdx);
             parseQuery(path.substring(queryIdx + 1), query);
         }
-        Map<String, String> headers = customHeaders != null ? Map.copyOf(customHeaders) : Map.of();
+        Map<String, String> headers = customHeaders;
         for (RouteMatcher matcher : routeMatchers) {
             if (!matcher.route().matchesVerb(verb)) {
                 continue;
