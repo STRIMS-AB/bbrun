@@ -5,8 +5,9 @@
 // ws.receive(ms) answers the next message (JSON as an object), or null after ms.
 //
 // Illustrative: it needs a service with a WebSocket (eventsApi in bbrun.yaml; point it at one).
+// Its name starts with _, so a run of this folder leaves it out.
 //
-// Run: bbrun examples/reference/testing/_reference/tests/13-websockets.bbrun -c examples/reference/testing/_reference/bbrun.yaml
+// Run: bbrun examples/reference/testing/_reference/tests/_13-websockets.bbrun -c examples/reference/testing/_reference/bbrun.yaml
 
 goal "A listener gets each order the moment it is placed, and acknowledges it"
 

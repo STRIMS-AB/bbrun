@@ -6,9 +6,10 @@
 // a whole https:// address; the resource's credentials go only to its own origin.
 //
 // Illustrative: it needs a file service that stores what it is given (assetsApi in
-// bbrun.yaml; point it at one). The mock resources of 08 cannot hold bytes.
+// bbrun.yaml; point it at one). The mock resources of 08 cannot hold bytes. Its name
+// starts with _, so a run of this folder leaves it out.
 //
-// Run: bbrun examples/reference/testing/_reference/tests/12-bytes-timeouts-and-addresses.bbrun -c examples/reference/testing/_reference/bbrun.yaml
+// Run: bbrun examples/reference/testing/_reference/tests/_12-bytes-timeouts-and-addresses.bbrun -c examples/reference/testing/_reference/bbrun.yaml
 
 goal "A logo goes up as its bytes and comes back the same, from the address the service gives"
 

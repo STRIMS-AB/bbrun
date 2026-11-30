@@ -16,6 +16,7 @@ mappings and credentials before it can be run against a real provider.
 
 Newer language and protocol features each have one here, in `testing/_reference/tests/`:
 `11-functions-and-objects.bbrun` (functions, setting fields, merging objects, `${...}` in
-any string; runs on the mocks), `12-bytes-timeouts-and-addresses.bbrun` (files as bytes,
-`timeout(...)`, whole addresses as paths) and `13-websockets.bbrun`. The last two need real
-services: point `assetsApi` and `eventsApi` in that folder's `bbrun.yaml` at yours.
+any string; runs on the mocks), `_12-bytes-timeouts-and-addresses.bbrun` (files as bytes,
+`timeout(...)`, whole addresses as paths) and `_13-websockets.bbrun`. The last two need real
+services: point `assetsApi` and `eventsApi` in that folder's `bbrun.yaml` at yours. Their
+names start with `_`, so a run of the folder leaves them out; name one to run it.
