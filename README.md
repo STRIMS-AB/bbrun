@@ -183,9 +183,10 @@ cd bbrun
 ./bbrun-cli/build/install/bbrun/bin/bbrun --version
 ```
 
-bbrun is built on iconn, regl and DRef, which are not on Maven Central yet. The build
-takes them from your local Maven repository when they are installed there, and otherwise
-from `libs/repo`, a copy kept in this repository: a fresh clone builds as it is.
+bbrun is built on iconn, regl and DRef. regl and DRef come from Maven Central. The version
+of iconn that bbrun needs is not there yet: the build takes it from your local Maven
+repository when it is installed there, and otherwise from `libs/repo`, a copy kept in this
+repository: a fresh clone builds as it is.
 
 ### One executable
 
@@ -275,7 +276,7 @@ scripts, and sends the log where the host wants it.
 | `bbrun-core` | the language (an ANTLR grammar, `src/main/antlr/BBRun.g4`), the interpreter, the resources, `IntegrationEngine` |
 | `bbrun-cli` | the `bbrun` command |
 | `dist/native.sh` | builds the native executable |
-| `dist/vendor.sh`, `libs/repo` | iconn, regl and DRef as last vendored, for a build without them installed |
+| `dist/vendor.sh`, `libs/repo` | iconn as last vendored, for a build without it installed |
 | `dist/formula.sh` | writes the Homebrew formula of a release |
 | `dist/central.sh` | builds the Maven Central bundle of `bbrun-core`, and uploads it |
 | `.github/workflows` | `ci.yml` tests every push; a `v*` tag runs `release.yml` (the executables) and `publish.yml` (Maven Central) |
@@ -297,8 +298,8 @@ and `org.bbrun:bbrun-core` on Maven Central. One tag starts both.
    token of the Portal), `MAVEN_GPG_PRIVATE_KEY` and `MAVEN_GPG_PASSPHRASE` (the signing
    key).
 2. iconn, regl and DRef are on Maven Central in the versions of `gradle.properties`. If
-   one of them changed, install it (`mvn install`) and run `dist/vendor.sh`: it copies them
-   into `libs/repo`, which is what GitHub builds the executables with.
+   iconn changed, install it (`mvn install`) and run `dist/vendor.sh`: it copies it into
+   `libs/repo`, which is what GitHub builds the executables with.
 3. Set the version (`version` in `build.gradle`, and the one the command reports in
    `bbrun-cli/.../Main.java`), commit, and push a tag of the same version:
    `git tag v1.0.0 && git push origin v1.0.0`.

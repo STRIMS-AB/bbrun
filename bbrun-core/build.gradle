@@ -17,9 +17,7 @@ java {
 
 dependencies {
     // DRef, the validation and mapping library, and regl, the rule engine under it. Their
-    // versions are declared once, in gradle.properties; neither is on Maven Central yet, so
-    // they come from the local Maven repository, else from libs/repo (dist/vendor.sh).
-    // verifyDrefVersion fails the build if the vendored DRef is not the declared version.
+    // versions are declared once, in gradle.properties; both come from Maven Central.
     implementation "dev.dref:dref-validator:${drefVersion}"
     implementation "dev.regl:regl-cli:${reglVersion}"
 

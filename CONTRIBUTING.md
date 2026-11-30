@@ -10,7 +10,7 @@ Bug reports, proposals and pull requests are welcome.
 | `bbrun-cli` | the `bbrun` command: run, suites, load tests, the console and JSON reports |
 | `examples` | a quickstart on a mock, a Java service whose operations are scripts with a test suite for it, and one short script for each feature |
 | `dist` | the scripts that build the native executable, the Homebrew formula and the Maven Central bundle |
-| `libs/repo` | iconn, regl and DRef as last vendored, for a build without them installed |
+| `libs/repo` | iconn as last vendored, for a build without it installed |
 
 The resources of an environment (HTTP, database, queue, email, files) are opened by
 [iconn](https://iconn.dev); validation and mapping are [DRef](https://dref.dev)'s. bbrun

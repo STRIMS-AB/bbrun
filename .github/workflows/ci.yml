@@ -1,7 +1,7 @@
 name: CI
 
-# Every push: the tests, on the Java versions bbrun supports. iconn, regl and DRef come
-# from libs/repo until they are on Maven Central.
+# Every push: the tests, on the Java versions bbrun supports. iconn comes from libs/repo
+# until its version is on Maven Central; regl and DRef come from Maven Central.
 
 on:
   push:
