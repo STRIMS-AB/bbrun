@@ -4,8 +4,7 @@ name: Release
 # each executable, and publishes a GitHub release holding the executables, their checksums
 # and the Homebrew formula of that version (to copy into STRIMS-AB/homebrew-tap).
 #
-# iconn comes from libs/repo (dist/vendor.sh): run it before tagging. regl and DRef come
-# from Maven Central.
+# iconn, regl and DRef come from Maven Central, in the versions of gradle.properties.
 
 on:
   push:

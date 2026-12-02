@@ -14,11 +14,11 @@ This page is the Java side.
 <dependency>
     <groupId>org.bbrun</groupId>
     <artifactId>bbrun-core</artifactId>
-    <version>1.0.0</version>
+    <version>1.1.0</version>
 </dependency>
 ```
 
-With Gradle: `implementation 'org.bbrun:bbrun-core:1.0.0'`. To use a build of your own,
+With Gradle: `implementation 'org.bbrun:bbrun-core:1.1.0'`. To use a build of your own,
 `./gradlew :bbrun-core:publishToMavenLocal` puts it in your local Maven repository.
 
 ## A script is a function
@@ -94,6 +94,10 @@ IntegrationEngine engine = IntegrationEngine
                 .authBearer(catalogToken))                        // or declared in Java
         .build();
 ```
+
+A configuration file with several environments runs in its `defaultEnvironment`;
+`.environment("production")` chooses another, and the engine then knows that environment's
+resources and no others.
 
 Each request is one call to `execute`:
 
@@ -249,6 +253,9 @@ IntegrationEngine engine = IntegrationEngine.create()
 The scripts of a mock resource's routes see the same as the script that calls them. A
 script has no statement to run a program or to open a connection of its own: with these
 two narrowed, what it reaches is its resources and the host's services.
+
+A service that runs scripts it is handed by [srun](https://srun.dev), as a worker inside
+its own network, builds its engine this way: see [A worker](worker.md).
 
 ## Following a run
 

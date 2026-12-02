@@ -274,6 +274,16 @@ public final class IntegrationEngine {
         private MappingRegistry mappingRegistry = new MappingRegistry();
         private final Map<String, ServiceHandler> services = new LinkedHashMap<>();
         private org.bbrun.runtime.HostAccess host = org.bbrun.runtime.HostAccess.OPEN;
+        private String environment;
+
+        /**
+         * Which environment of the configuration file the engine runs in: its resources and
+         * no others. Without it, the file's {@code defaultEnvironment}.
+         */
+        public Builder environment(String name) {
+            this.environment = name == null || name.isBlank() ? null : name;
+            return this;
+        }
 
         /**
          * What {@code env(name)} answers: these values and no others, in place of the
@@ -391,10 +401,14 @@ public final class IntegrationEngine {
 
         private BBRunConfig mergedConfig() {
             if (imported == null) {
+                if (environment != null) {
+                    throw new ConfigurationException("environment '" + environment
+                            + "' names an environment of a configuration file: give the engine one (fromConfig, definedIn)");
+                }
                 EnvironmentConfig env = new EnvironmentConfig("default", resources);
                 return new BBRunConfig("1.0", "default", Map.of("default", env), DrefConfig.defaults(), null);
             }
-            EnvironmentConfig importedEnv = imported.getEnvironment(null);
+            EnvironmentConfig importedEnv = imported.getEnvironment(environment);
             Map<String, ResourceDefinition> merged = new LinkedHashMap<>(importedEnv.resources());
             resources.forEach((name, override) ->
                     merged.put(name, withInheritedBinding(merged.get(name), override)));

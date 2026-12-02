@@ -26,7 +26,7 @@ import java.util.concurrent.atomic.AtomicReference;
 @Command(
         name = "bbrun",
         mixinStandardHelpOptions = true,
-        version = "bbrun 1.0.0",
+        version = "bbrun " + Main.VERSION,
         description = "BBRun - Scripting language for testing & integration with resource abstractions and DRef validation",
         subcommands = {
                 InitCommand.class,
@@ -35,10 +35,14 @@ import java.util.concurrent.atomic.AtomicReference;
                 Main.EnvsCommand.class,
                 Main.ModelsCommand.class,
                 Main.LoadCommand.class,
-                Main.LibrariesCommand.class
+                Main.LibrariesCommand.class,
+                WorkerCommand.class
         }
 )
 public class Main implements Callable<Integer> {
+
+    /** The version this build is: what `bbrun --version` says, and the tag of its release. */
+    static final String VERSION = "1.1.0";
 
     @Parameters(arity = "0..*", description = "Script files or folders to execute (as 'run')")
     private java.util.List<Path> defaultScripts = new java.util.ArrayList<>();
@@ -446,7 +450,7 @@ public class Main implements Callable<Integer> {
         }
     }
 
-    private static Path findConfig(Path explicit) {
+    static Path findConfig(Path explicit) {
         return findConfig(explicit, null);
     }
 

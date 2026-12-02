@@ -1,17 +1,9 @@
 allprojects {
     group = 'org.bbrun'
-    version = '1.0.0'
+    version = '1.1.0'
 
     repositories {
         mavenLocal()
-        // iconn as last vendored (dist/vendor.sh), for a machine that has not installed it:
-        // the version bbrun needs is not on Maven Central yet. regl and DRef come from there.
-        maven {
-            url = rootProject.file('libs/repo')
-            content {
-                includeGroup 'dev.iconn'
-            }
-        }
         mavenCentral()
     }
 }

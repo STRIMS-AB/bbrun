@@ -183,10 +183,8 @@ cd bbrun
 ./bbrun-cli/build/install/bbrun/bin/bbrun --version
 ```
 
-bbrun is built on iconn, regl and DRef. regl and DRef come from Maven Central. The version
-of iconn that bbrun needs is not there yet: the build takes it from your local Maven
-repository when it is installed there, and otherwise from `libs/repo`, a copy kept in this
-repository: a fresh clone builds as it is.
+bbrun is built on iconn, regl and DRef, which come from Maven Central: a fresh clone builds
+as it is. A version of one of them installed in your local Maven repository is used first.
 
 ### One executable
 
@@ -249,9 +247,29 @@ cd examples/quickstart
 | `bbrun validate <script>` | reads a script without running it |
 | `bbrun envs` | lists the environments and their resources |
 | `bbrun models` | lists the models of the DRef domain document |
+| `bbrun worker <address> --pool <pool>` | runs the jobs of one [srun](https://srun.dev) pool on this machine, with this folder's `bbrun.yaml` |
 
 Options of a run: `-c <config>`, `-v` (show each call), `-q`, `--json`, `--log-dir <folder>`,
 `--no-color`.
+
+## A worker
+
+A scheduler on the internet cannot call a database that only answers inside your network.
+A worker turns that around: started where your systems are, it asks
+[srun](https://srun.dev), the job scheduler of the Strims Backend Suite, for the runs that
+are due, runs each job's script against the resources of the local `bbrun.yaml`, and sends
+back the log and the result. Every call goes out; nothing listens.
+
+```bash
+bbrun worker https://srun.dev/acme/prd/api --pool dc1 --key-file worker.key
+```
+
+Scripts that come from srun see the resources and nothing else of the machine: no file,
+no environment variable, unless `--allow-files` and `--allow-env` open some. The same
+worker is a class for a Java service, `org.bbrun.worker.Worker`, where a job can also be
+plain Java.
+
+→ [A worker](doc/worker.md)
 
 ## Use it from Java
 
@@ -263,7 +281,7 @@ scripts, and sends the log where the host wants it.
 <dependency>
     <groupId>org.bbrun</groupId>
     <artifactId>bbrun-core</artifactId>
-    <version>1.0.0</version>
+    <version>1.1.0</version>
 </dependency>
 ```
 
@@ -273,10 +291,9 @@ scripts, and sends the log where the host wants it.
 
 | Path | What |
 | --- | --- |
-| `bbrun-core` | the language (an ANTLR grammar, `src/main/antlr/BBRun.g4`), the interpreter, the resources, `IntegrationEngine` |
+| `bbrun-core` | the language (an ANTLR grammar, `src/main/antlr/BBRun.g4`), the interpreter, the resources, `IntegrationEngine`, the worker (`org.bbrun.worker`) |
 | `bbrun-cli` | the `bbrun` command |
 | `dist/native.sh` | builds the native executable |
-| `dist/vendor.sh`, `libs/repo` | iconn as last vendored, for a build without it installed |
 | `dist/formula.sh` | writes the Homebrew formula of a release |
 | `dist/central.sh` | builds the Maven Central bundle of `bbrun-core`, and uploads it |
 | `.github/workflows` | `ci.yml` tests every push; a `v*` tag runs `release.yml` (the executables) and `publish.yml` (Maven Central) |
@@ -285,6 +302,7 @@ scripts, and sends the log where the host wants it.
 | `examples/testing/order-api` | a test suite for that service |
 | `examples/reference` | short scripts, one for each feature |
 | `doc/embedding.md` | running scripts inside a Java service |
+| `doc/worker.md` | a worker: srun's jobs run inside your own network, from the command or from Java |
 | `doc/scripting-language.md` | the language reference of this version of the source |
 
 ## Releasing
@@ -297,12 +315,11 @@ and `org.bbrun:bbrun-core` on Maven Central. One tag starts both.
    the repository has the secrets `CENTRAL_TOKEN_USER`, `CENTRAL_TOKEN_PASSWORD` (a user
    token of the Portal), `MAVEN_GPG_PRIVATE_KEY` and `MAVEN_GPG_PASSPHRASE` (the signing
    key).
-2. iconn, regl and DRef are on Maven Central in the versions of `gradle.properties`. If
-   iconn changed, install it (`mvn install`) and run `dist/vendor.sh`: it copies it into
-   `libs/repo`, which is what GitHub builds the executables with.
+2. iconn, regl and DRef are on Maven Central in the versions of `gradle.properties`:
+   GitHub builds the executables and `bbrun-core` with them.
 3. Set the version (`version` in `build.gradle`, and the one the command reports in
    `bbrun-cli/.../Main.java`), commit, and push a tag of the same version:
-   `git tag v1.0.0 && git push origin v1.0.0`.
+   `git tag v1.1.0 && git push origin v1.1.0`.
 4. `.github/workflows/release.yml` builds the executable on each platform, runs the
    examples with it (`dist/native.sh --check`), and publishes the GitHub release with
    `bbrun-<version>-<platform>.tar.gz`, `checksums.txt` and `bbrun.rb`. It stops if the
@@ -330,6 +347,7 @@ concerns the source and Java is here.
 | [Models and mappings](https://bbrun.org/docs/models.html) | DRef validation, mapping a provider's answer |
 | [bbrun and iconn](https://bbrun.org/docs/iconn.html) | what opens the resources |
 | [Running scripts inside a Java service](doc/embedding.md) | `IntegrationEngine`, host services, following a run |
+| [A worker](doc/worker.md) | srun's jobs run inside your own network: the command, the Java class, what a script reaches, what leaves |
 
 ## License
 

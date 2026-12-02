@@ -1,0 +1,375 @@
+package org.bbrun.worker;
+
+import com.alibaba.fastjson2.JSONObject;
+import org.bbrun.IntegrationEngine;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/** A whole run against a stand-in srun: what the worker sends, when, and when it stops. */
+class RunTaskTest {
+
+    private static final String KEY = "sk_test_0123456789abcdef";
+    // lines every 50 ms; a call at least every 300 ms; 2 s for an interrupted script; 50 ms between tries
+    private static final RunTask.Timing FAST = new RunTask.Timing(50, 300, 2_000, 50);
+
+    @TempDir
+    Path folder;
+    private FakeSrun srun;
+    private IntegrationEngine engine;
+    private RunTask task;
+    private final List<String> said = new CopyOnWriteArrayList<>();
+    private final AtomicBoolean stopNow = new AtomicBoolean();
+
+    @BeforeEach
+    void start() throws IOException {
+        Files.writeString(folder.resolve("bbrun.yaml"), """
+                defaultEnvironment: here
+                environments:
+                  here:
+                    resources:
+                      shopApi:
+                        type: mock
+                        routes:
+                          - method: get
+                            path: /products/P100
+                            status: 200
+                            data: { id: P100, name: Travel mug, stock: 12 }
+                          - method: get
+                            path: /big
+                            status: 200
+                            data: { blob: "%s" }
+                """.formatted("x".repeat(70_000)));
+        srun = new FakeSrun();
+        Files.writeString(folder.resolve("secret.txt"), "the worker's own");
+        // as `bbrun worker` builds it: scripts see no file and no variable of the machine
+        engine = IntegrationEngine.fromConfig(folder.resolve("bbrun.yaml")).noFiles().env(Map.of()).build();
+        task = worker(engine, null);
+    }
+
+    private RunTask worker(IntegrationEngine scripts, Task tasks) {
+        return new RunTask(new Api(srun.url() + "/shop/prd/api", KEY), new Runs.Where("shop", "prd", "private", "onprem-1", "dc1-a"),
+                scripts, tasks, FAST, stopNow::get, said::add);
+    }
+
+    @AfterEach
+    void stop() {
+        srun.close();
+    }
+
+    /** A run of a bbrun job with {@code script}; of a task when it is null. */
+    private static JSONObject run(String script, int timeoutSeconds) {
+        JSONObject run = JSONObject.of("id", "run_abc", "job", "stock/check", "jobName", "Stock check", "trigger", "manual",
+                "attempt", 1, "scheduledAt", 1793880900000L, "timeoutSeconds", timeoutSeconds);
+        run.put("kind", script != null ? "bbrun" : "task");
+        run.put("payload", JSONObject.of("sku", "P100"));
+        if (script != null) run.put("script", script);
+        return run;
+    }
+
+    @Test
+    void aScriptRunsAgainstALocalResourceAndItsLogAndValueReachSrun() {
+        String how = task.run(run("""
+                step "Look at the product" {
+                    shopApi.get("/products/" + request.sku)
+                    assert response.status == 200
+                }
+                print "stock of " + response.body.name + ": " + response.body.stock
+                return { "sku": response.body.id, "stock": response.body.stock, "run": context.runId, "zone": context.zone }
+                """, 60));
+
+        JSONObject done = srun.done();
+        assertNotNull(done);
+        assertEquals("succeeded", done.getString("status"));
+        assertTrue(done.getString("summary").matches("\\d+ ms, 1 assertions passed"), done.getString("summary"));
+        assertEquals(JSONObject.of("sku", "P100", "stock", 12, "run", "run_abc", "zone", "onprem-1"), done.getJSONObject("outputs"));
+        assertNull(done.get("error"));
+        assertTrue(how.startsWith("succeeded"), how);
+
+        List<String> log = srun.log();
+        assertEquals("INFO Step: Look at the product", log.get(0));
+        assertTrue(log.get(1).startsWith("DEBUG shopApi.get /products/P100 → 200"), log.get(1));
+        assertEquals("INFO stock of Travel mug: 12", log.get(2));
+        assertTrue(log.getLast().startsWith("INFO Done: passed"), log.getLast());
+
+        assertEquals("/shop/prd/api/runs/run_abc/done", srun.calls.getLast().path(), "done comes last, after every line");
+        assertTrue(srun.calls.stream().allMatch(call -> KEY.equals(call.key())));
+        assertTrue(said.stream().noneMatch(line -> line.contains(KEY)));
+    }
+
+    @Test
+    void aTaskFailsOnAWorkerThatRunsScriptsOnlyAndSaysWhy() {
+        task.run(run(null, 60));
+        JSONObject done = srun.done();
+        assertEquals("failed", done.getString("status"));
+        assertEquals("This worker runs bbrun scripts and the job is a task: make the job of kind bbrun, with its script",
+                done.getString("error"));
+        assertEquals(List.of("ERROR " + done.getString("error")), srun.log());
+    }
+
+    @Test
+    void aScriptFailsOnAWorkerThatDoesTasksOnlyAndSaysWhy() {
+        worker(null, (payload, context, log) -> "never").run(run("return 1", 60));
+        JSONObject done = srun.done();
+        assertEquals("failed", done.getString("status"));
+        assertEquals("This worker runs no scripts and the job is a bbrun script: give the job a pool whose workers run scripts",
+                done.getString("error"));
+    }
+
+    @Test
+    void aTaskIsDoneInJavaWithTheRunsPayloadAndItsValueIsTheOutputs() {
+        String how = worker(engine, (payload, context, log) -> {
+            log.line("INFO", "counting " + payload.get("sku"));
+            log.line("DEBUG", "asked the warehouse");
+            return Map.of("sku", payload.get("sku"), "stock", 12, "run", context.get("runId"), "pool", context.get("pool"));
+        }).run(run(null, 60));
+
+        JSONObject done = srun.done();
+        assertEquals("succeeded", done.getString("status"));
+        assertEquals(JSONObject.of("sku", "P100", "stock", 12, "run", "run_abc", "pool", "private"), done.getJSONObject("outputs"));
+        assertTrue(done.getString("summary").matches("\\d+ ms"), done.getString("summary"));
+        assertEquals(List.of("INFO counting P100", "DEBUG asked the warehouse"), srun.log());
+        assertTrue(how.startsWith("succeeded"), how);
+    }
+
+    @Test
+    void aTaskThatThrowsFailsTheRunWithItsMessage() {
+        worker(null, (payload, context, log) -> {
+            throw new IllegalStateException("The warehouse is closed");
+        }).run(run(null, 60));
+        JSONObject done = srun.done();
+        assertEquals("failed", done.getString("status"));
+        assertEquals("The warehouse is closed", done.getString("error"));
+        assertEquals(List.of("ERROR The warehouse is closed"), srun.log());
+    }
+
+    @Test
+    void aCancelledTaskIsInterrupted() {
+        srun.answer(call -> call.listens()
+                ? FakeSrun.Answer.refused(409, "Run run_abc was cancelled: stop it") : FakeSrun.Answer.OK);
+        AtomicBoolean interrupted = new AtomicBoolean();
+        long started = System.currentTimeMillis();
+        worker(null, (payload, context, log) -> {
+            try {
+                Thread.sleep(30_000);
+            } catch (InterruptedException stop) {
+                interrupted.set(true);
+                throw stop;
+            }
+            return "never";
+        }).run(run(null, 60));
+        assertTrue(System.currentTimeMillis() - started < 3_000, "the task was interrupted, not waited for");
+        assertTrue(interrupted.get());
+        assertNull(srun.done(), "a cancelled run is not ended by its worker");
+    }
+
+    @Test
+    void aScriptSeesNoFileAndNoVariableOfTheWorkersMachine() {
+        task.run(run("""
+                return { "home": env("HOME", "nothing"), "path": env("PATH", "nothing") }
+                """, 60));
+        assertEquals(JSONObject.of("home", "nothing", "path", "nothing"), srun.done().getJSONObject("outputs"));
+
+        srun.calls.clear();
+        task.run(run("return readText(\"" + folder.resolve("secret.txt").toString().replace("\\", "/") + "\")", 60));
+        JSONObject done = srun.done();
+        assertEquals("failed", done.getString("status"));
+        assertTrue(done.getString("error").contains("scripts read no files here"), done.getString("error"));
+        assertFalse(srun.calls.toString().contains("the worker's own"));
+    }
+
+    @Test
+    void aResourceThatIsNotInBbrunYamlFailsTheRunByName() {
+        task.run(run("""
+                ledger.get("/accounts")
+                return response.body
+                """, 60));
+        JSONObject done = srun.done();
+        assertEquals("failed", done.getString("status"));
+        assertTrue(done.getString("error").contains("ledger"), done.getString("error"));
+        assertNull(done.get("outputs"));
+        assertTrue(srun.log().stream().anyMatch(line -> line.startsWith("ERROR") && line.contains("ledger")), srun.log().toString());
+    }
+
+    @Test
+    void aScriptBbrunCannotReadFailsTheRun() {
+        task.run(run("this is not ( bbrun", 60));
+        JSONObject done = srun.done();
+        assertEquals("failed", done.getString("status"));
+        assertFalse(done.getString("error").isBlank());
+        assertTrue(srun.log().stream().anyMatch(line -> line.startsWith("ERROR")));
+    }
+
+    @Test
+    void aFailedAssertionFailsTheRunWithItsWords() {
+        task.run(run("""
+                shopApi.get("/products/P100")
+                assert response.body.stock > 100 : "stock is too low"
+                """, 60));
+        JSONObject done = srun.done();
+        assertEquals("failed", done.getString("status"));
+        assertTrue(done.getString("error").contains("stock is too low"), done.getString("error"));
+        assertTrue(done.getString("summary").endsWith("0 assertions passed, 1 failed"), done.getString("summary"));
+    }
+
+    @Test
+    void aSilentScriptKeepsItsRunWithEmptyLogCalls() {
+        long started = System.currentTimeMillis();
+        task.run(run("""
+                sleep(1100)
+                return "done"
+                """, 60));
+        long took = System.currentTimeMillis() - started;
+        assertEquals("succeeded", srun.done().getString("status"));
+        assertEquals("done", srun.done().get("outputs"));
+
+        // The call that listens keeps the run; this srun answers it at once, so it comes back each 300 ms
+        List<FakeSrun.Call> silent = srun.calls.stream().filter(call -> call.listens() && call.lines().isEmpty()).toList();
+        assertTrue(silent.size() >= 2 && silent.size() <= took / 300 + 2,
+                silent.size() + " empty log calls in " + took + " ms, one each 300 ms");
+        long last = started;
+        for (FakeSrun.Call call : srun.calls) {
+            assertTrue(call.at() - last < 1_000, "srun heard nothing for " + (call.at() - last) + " ms");
+            last = call.at();
+        }
+    }
+
+    @Test
+    void aCancelledRunStopsItsScriptAndSaysNothingMore() {
+        // srun takes the first line, and answers the call that brings the second with the cancel
+        srun.answer(call -> call.logs() && brings(call, "second")
+                ? FakeSrun.Answer.refused(409, "Run run_abc was cancelled: stop it") : FakeSrun.Answer.OK);
+        long started = System.currentTimeMillis();
+        String how = task.run(run("""
+                print "first"
+                sleep(500)
+                print "second"
+                sleep(30000)
+                print "never"
+                return "never"
+                """, 60));
+        long took = System.currentTimeMillis() - started;
+
+        assertTrue(took < 10_000, "the script was interrupted, not waited for: " + took + " ms");
+        assertNull(srun.done(), "a cancelled run is not ended by its worker");
+        assertEquals("stopped, srun said: 409 Run run_abc was cancelled: stop it", how);
+        assertTrue(brings(srun.logCalls().getLast(), "second"), "no call with lines after the 409");
+        assertFalse(srun.log().contains("INFO never"), srun.log().toString());
+    }
+
+    private static boolean brings(FakeSrun.Call call, String message) {
+        return call.lines().stream().anyMatch(line -> message.equals(line.getString("message")));
+    }
+
+    @Test
+    void aCancelIsHeardByTheCallThatListens() {
+        // The calls with lines are taken; the one that only listens is answered with the cancel
+        srun.answer(call -> call.listens()
+                ? FakeSrun.Answer.refused(409, "Run run_abc was cancelled: stop it") : FakeSrun.Answer.OK);
+        long started = System.currentTimeMillis();
+        String how = task.run(run("""
+                print "started"
+                sleep(30000)
+                return "never"
+                """, 60));
+        long took = System.currentTimeMillis() - started;
+
+        assertTrue(took < 3_000, "the script was interrupted, not waited for: " + took + " ms");
+        assertNull(srun.done(), "a cancelled run is not ended by its worker");
+        assertEquals("stopped, srun said: 409 Run run_abc was cancelled: stop it", how);
+        FakeSrun.Call listening = srun.calls.stream().filter(FakeSrun.Call::listens).findFirst().orElseThrow();
+        assertEquals(25, listening.body().getIntValue("waitSeconds"));
+        assertTrue(listening.lines().isEmpty(), "it sends no line");
+    }
+
+    @Test
+    void aScriptPastItsTimeoutIsInterruptedAndTheRunFails() {
+        long started = System.currentTimeMillis();
+        task.run(run("""
+                print "started"
+                sleep(30000)
+                return "never"
+                """, 1));
+        long took = System.currentTimeMillis() - started;
+
+        assertTrue(took >= 1_000 && took < 4_000, took + " ms");
+        JSONObject done = srun.done();
+        assertEquals("failed", done.getString("status"));
+        assertEquals("Ran past its timeout of 1s", done.getString("error"));
+        assertNull(done.get("outputs"));
+        assertTrue(srun.log().contains("ERROR Stopped: ran past its timeout of 1s"), srun.log().toString());
+    }
+
+    @Test
+    void aStoppingWorkerInterruptsTheScriptAndFailsTheRun() {
+        stopNow.set(true);
+        task.run(run("sleep(30000)", 60));
+        JSONObject done = srun.done();
+        assertEquals("failed", done.getString("status"));
+        assertEquals("The worker was stopped while the script ran", done.getString("error"));
+    }
+
+    @Test
+    void linesSrunDidNotTakeAreSentAgainAndNoneTwice() {
+        AtomicInteger logCalls = new AtomicInteger();
+        srun.answer(call -> call.logs() && logCalls.incrementAndGet() <= 2
+                ? FakeSrun.Answer.refused(503, "srun is restarting") : FakeSrun.Answer.OK);
+        task.run(run("""
+                print "one"
+                sleep(120)
+                print "two"
+                return 2
+                """, 60));
+        assertEquals("succeeded", srun.done().getString("status"));
+        List<String> taken = srun.calls.stream().filter(FakeSrun.Call::logs).skip(2).flatMap(call -> call.lines().stream())
+                .map(line -> line.getString("message")).filter(message -> !message.startsWith("Done")).toList();
+        assertEquals(List.of("one", "two"), taken);
+        assertTrue(said.stream().anyMatch(line -> line.contains("503 srun is restarting")), said.toString());
+    }
+
+    @Test
+    void aValueOver64KiBIsNotSentAndTheRunStillSucceeds() {
+        task.run(run("""
+                shopApi.get("/big")
+                return response.body
+                """, 60));
+        JSONObject done = srun.done();
+        assertEquals("succeeded", done.getString("status"));
+        JSONObject outputs = done.getJSONObject("outputs");
+        assertEquals(true, outputs.get("dropped"));
+        assertTrue(outputs.getIntValue("bytes") > Runs.MAX_OUTPUT_BYTES);
+        assertTrue(srun.log().stream().anyMatch(line -> line.startsWith("WARN The run returned")), srun.log().toString());
+    }
+
+    @Test
+    void aLongLogGoesInCallsOfAtMost500Lines() {
+        task.run(run("""
+                for i in 0..1199 {
+                    print "line " + i
+                }
+                return 1200
+                """, 60));
+        assertEquals("succeeded", srun.done().getString("status"));
+        assertTrue(srun.logCalls().stream().allMatch(call -> call.lines().size() <= 500));
+        List<String> prints = srun.log().stream().filter(line -> line.startsWith("INFO line ")).toList();
+        assertEquals(1200, prints.size());
+        assertEquals("INFO line 0", prints.getFirst());
+        assertEquals("INFO line 1199", prints.getLast());
+    }
+}

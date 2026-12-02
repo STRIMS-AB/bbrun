@@ -68,6 +68,8 @@ if [ "$1" = "--check" ]; then
     "$B" run examples/reference/integration --no-color
     "$B" envs -c examples/reference/testing/payments/bbrun.yaml
     "$B" models -c examples/testing/order-api/bbrun.yaml
+    # the worker reads its settings and a configuration, and stops before calling srun
+    BBRUN_WORKER_KEY=sk_check "$B" worker https://srun.dev/acme/prd/api --pool check --name check -c examples/quickstart/bbrun.yaml --check
     "$B" validate examples/quickstart/checkout.bbrun
     # --json prints JSON and nothing else, on either stream
     (cd examples/quickstart && "$B" checkout.bbrun --json > ../../build/native/result.json 2> ../../build/native/result.err)
