@@ -15,6 +15,8 @@ final class Runs {
 
     /** srun keeps at most 64 KiB of outputs for a run, as compact JSON. */
     static final int MAX_OUTPUT_BYTES = 64 * 1024;
+    /** What a call of Kombi's answers: at most 1 MiB, as compact JSON. */
+    static final int MAX_ANSWER_BYTES = 1024 * 1024;
 
     private Runs() {
     }
@@ -44,6 +46,14 @@ final class Runs {
      */
     static Map<String, Object> context(JSONObject run, Where where) {
         Map<String, Object> context = new LinkedHashMap<>();
+        if (isCall(run)) {
+            // A call of Kombi's brings the context its script sees on the node; the worker adds where it ran
+            ((Map<?, ?>) run.get("context")).forEach((name, value) -> context.put(String.valueOf(name), value));
+            context.put("runId", run.getString("id"));
+            context.put("pool", where.pool());
+            context.put("worker", where.worker());
+            return context;
+        }
         context.put("runId", run.getString("id"));
         context.put("job", run.getString("job"));
         context.put("jobName", run.getString("jobName"));
@@ -58,6 +68,15 @@ final class Runs {
         return context;
     }
 
+    /**
+     * True for a run that is a call of Kombi's (an operation or a consumer whose script this
+     * worker runs): it brings its own {@code context}, and Kombi answers its caller with how
+     * the run ends.
+     */
+    static boolean isCall(JSONObject run) {
+        return run.get("context") instanceof Map<?, ?>;
+    }
+
     /** What the work returned as the run's outputs, or why it cannot be. */
     record Outputs(Object value, String dropped) {}
 
@@ -66,6 +85,11 @@ final class Runs {
      * run keeps a short note in its place, and how it ended does not change.
      */
     static Outputs outputs(Object value) {
+        return outputs(value, MAX_OUTPUT_BYTES);
+    }
+
+    /** As {@link #outputs(Object)}, with the most srun takes for this run. */
+    static Outputs outputs(Object value, int max) {
         if (value == null) return new Outputs(null, null);
         int bytes;
         try {
@@ -74,13 +98,17 @@ final class Runs {
             String why = "The value returned is not JSON: " + e.getMessage();
             return new Outputs(JSONObject.of("dropped", true, "reason", why), why);
         }
-        if (bytes <= MAX_OUTPUT_BYTES) return new Outputs(value, null);
-        return tooLarge(bytes);
+        if (bytes <= max) return new Outputs(value, null);
+        return tooLarge(bytes, max);
     }
 
     static Outputs tooLarge(int bytes) {
-        String why = "The run returned " + (bytes > 0 ? bytes + " bytes" : "more") + " as JSON; a run keeps at most "
-                + MAX_OUTPUT_BYTES + " (64 KiB)";
+        return tooLarge(bytes, MAX_OUTPUT_BYTES);
+    }
+
+    static Outputs tooLarge(int bytes, int max) {
+        String why = "The run returned " + (bytes > 0 ? bytes + " bytes" : "more") + " as JSON; "
+                + (max == MAX_ANSWER_BYTES ? "a call answers at most " + max + " (1 MiB)" : "a run keeps at most " + max + " (64 KiB)");
         JSONObject note = JSONObject.of("dropped", true, "reason", why);
         if (bytes > 0) note.put("bytes", bytes);
         return new Outputs(note, why);

@@ -111,12 +111,24 @@ final class RunTask {
                 String summary = outcome.durationMs() + " ms, " + outcome.passedAssertions() + " assertions passed"
                         + (outcome.failedAssertions() > 0 ? ", " + outcome.failedAssertions() + " failed" : "")
                         + (outcome.warnings() == null || outcome.warnings().isEmpty() ? "" : ", " + outcome.warnings().size() + " warnings");
+                boolean call = Runs.isCall(run);
                 if (!outcome.isSuccess()) {
-                    String why = outcome.errorMessage() != null && !outcome.errorMessage().isBlank() ? outcome.errorMessage()
+                    // A call's caller gets the script's own words (its assert's message), as on the node
+                    String why = call && outcome.reason() != null && !outcome.reason().isBlank() ? outcome.reason()
+                            : outcome.errorMessage() != null && !outcome.errorMessage().isBlank() ? outcome.errorMessage()
                             : outcome.reason() != null ? outcome.reason() : "The script failed";
-                    return ended("failed", summary, null, why);
+                    JSONObject failed = ended("failed", summary, null, why);
+                    // Kombi answers a failed assertion with 400, another error with 500
+                    if (call) failed.put("response", JSONObject.of("status", outcome.failedAssertions() > 0 ? 400 : 500));
+                    return failed;
                 }
-                return succeeded(summary, outcome.value(), log);
+                JSONObject done = succeeded(summary, outcome.value(), log, call ? Runs.MAX_ANSWER_BYTES : Runs.MAX_OUTPUT_BYTES);
+                // What the script set with status(n) and header(name, value): the answer of a call
+                JSONObject response = new JSONObject();
+                if (outcome.statusCode() != null) response.put("status", outcome.statusCode());
+                if (outcome.responseHeaders() != null && !outcome.responseHeaders().isEmpty()) response.put("headers", outcome.responseHeaders());
+                if (!response.isEmpty()) done.put("response", response);
+                return done;
             };
         }
         if (task == null) {
@@ -126,12 +138,12 @@ final class RunTask {
         return () -> {
             long started = System.nanoTime();
             Object value = task.run(payload, context, log::add);
-            return succeeded((System.nanoTime() - started) / 1_000_000 + " ms", value, log);
+            return succeeded((System.nanoTime() - started) / 1_000_000 + " ms", value, log, Runs.MAX_OUTPUT_BYTES);
         };
     }
 
-    private static JSONObject succeeded(String summary, Object value, LogBuffer log) {
-        Runs.Outputs outputs = Runs.outputs(value);
+    private static JSONObject succeeded(String summary, Object value, LogBuffer log, int max) {
+        Runs.Outputs outputs = Runs.outputs(value, max);
         if (outputs.dropped() != null) log.add("WARN", outputs.dropped());
         return ended("succeeded", summary, outputs.value(), null);
     }

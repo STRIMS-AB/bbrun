@@ -168,9 +168,11 @@ public final class Worker {
                 backoff = FIRST_BACKOFF;
                 busy.add(Thread.currentThread());
                 try {
-                    say.accept(run.getString("id") + " of " + run.getString("job") + ": started");
+                    // a job's run names its job; a call of Kombi's what it answers ("GET /accounts/{id} of payments/ledger")
+                    String of = run.getString("job") != null ? run.getString("job") : run.getString("jobName");
+                    say.accept(run.getString("id") + " of " + of + ": started");
                     String how = task.run(run);
-                    say.accept(run.getString("id") + " of " + run.getString("job") + ": " + how);
+                    say.accept(run.getString("id") + " of " + of + ": " + how);
                 } catch (RuntimeException e) {
                     say.accept(run.getString("id") + ": " + e);
                 } finally {

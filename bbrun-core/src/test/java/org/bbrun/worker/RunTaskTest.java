@@ -343,6 +343,67 @@ class RunTaskTest {
         assertTrue(said.stream().anyMatch(line -> line.contains("503 srun is restarting")), said.toString());
     }
 
+    /** A call of Kombi's: an operation's script, with the request and the context it sees on the node. */
+    private static JSONObject call(String script) {
+        JSONObject run = JSONObject.of("id", "run_call", "jobName", "GET /products/{sku} of shop/catalog", "trigger", "kombi",
+                "attempt", 1, "timeoutSeconds", 10, "kind", "bbrun", "script", script);
+        run.put("payload", JSONObject.of("method", "GET", "path", "/products/P100", "params", JSONObject.of("sku", "P100"),
+                "query", JSONObject.of(), "headers", JSONObject.of("x-trace", "t1"), "body", null));
+        run.put("context", JSONObject.of("projectId", "shop", "environment", "prd", "api", "shop/catalog", "operation", "get_product",
+                "caller", "storefront", "zone", "eu", "host", "kombi.dev"));
+        return run;
+    }
+
+    @Test
+    void aCallOfKombisSeesItsRequestAndContextAndAnswersWithStatusAndHeaders() {
+        task.run(call("""
+                shopApi.get("/products/" + request.params.sku)
+                status(201)
+                header("X-Stock", "" + response.body.stock)
+                return { "name": response.body.name, "api": context.api, "caller": context.caller, "zone": context.zone,
+                         "trace": request.headers["x-trace"], "worker": context.worker, "pool": context.pool, "run": context.runId }
+                """));
+        JSONObject done = srun.done();
+        assertEquals("succeeded", done.getString("status"));
+        assertEquals(JSONObject.of("name", "Travel mug", "api", "shop/catalog", "caller", "storefront", "zone", "eu", "trace", "t1",
+                "worker", "dc1-a", "pool", "private", "run", "run_call"), done.getJSONObject("outputs"));
+        assertEquals(JSONObject.of("status", 201, "headers", JSONObject.of("X-Stock", "12")), done.getJSONObject("response"));
+    }
+
+    @Test
+    void aCallThatSetsNothingSendsNoResponseAndAJobsRunNeverNeedsOne() {
+        task.run(call("return 1"));
+        assertNull(srun.done().get("response"));
+    }
+
+    @Test
+    void aFailedAssertionOfACallIs400WithTheScriptsOwnWordsAndAnotherError500() {
+        task.run(call("""
+                assert request.params.sku == "P999" : "No such product"
+                """));
+        JSONObject refused = srun.done();
+        assertEquals("failed", refused.getString("status"));
+        assertEquals("No such product", refused.getString("error"));
+        assertEquals(JSONObject.of("status", 400), refused.getJSONObject("response"));
+
+        srun.calls.clear();
+        task.run(call("warehouse.get(\"/stock\")"));
+        JSONObject failed = srun.done();
+        assertEquals("failed", failed.getString("status"));
+        assertEquals(JSONObject.of("status", 500), failed.getJSONObject("response"));
+    }
+
+    @Test
+    void aCallAnswersMoreThanARunKeeps() {
+        task.run(call("""
+                shopApi.get("/big")
+                return response.body
+                """));
+        JSONObject done = srun.done();
+        assertEquals("succeeded", done.getString("status"));
+        assertEquals(70_000, done.getJSONObject("outputs").getString("blob").length(), "over 64 KiB, under a call's 1 MiB");
+    }
+
     @Test
     void aValueOver64KiBIsNotSentAndTheRunStillSucceeds() {
         task.run(run("""

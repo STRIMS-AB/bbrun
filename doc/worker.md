@@ -143,6 +143,27 @@ with a message that says so.
 `job`, `jobName`, `projectId`, `environment`, `zone`, `pool`, `worker`, `scheduledAt`,
 `attempt`, `trigger`.
 
+## Answering Kombi's API calls
+
+[Kombi](https://kombi.dev) publishes an HTTP API whose operations are bbrun scripts. An
+operation (or a consumer of a queue) that names a `pool` has its script run by a worker of
+that pool instead of by Kombi: the same worker, with nothing more to set up. Your apps call
+Kombi on the internet; the script runs here, against the resources of `bbrun.yaml`.
+
+```bbrun
+ledger.get("/accounts/" + request.params.account)
+assert response.status == 200 : "No such account"
+header("Cache-Control", "no-store")
+return response.body
+```
+
+The script sees the call as it does on Kombi: `request` (`method`, `path`, `params`,
+`query`, `headers`, `body`) and `context` (`api`, `operation`, `caller`, `zone`, `host`, and
+from the worker `pool`, `worker`, `runId`). `status(n)`, `header(name, value)` and the value
+it returns are the answer; a failed `assert` answers 400 with its message, another error 500.
+The caller waits, so a call is taken at once by a worker that is asking for work, is never
+run twice, and answers 503 when no worker of the pool is there. The answer is at most 1 MiB.
+
 ## What a script can do on the worker's machine
 
 Scripts are written in srun, by the members who may change the project's jobs. On a
@@ -165,7 +186,7 @@ Everything the worker sends goes to srun's address, with the key in the `X-API-K
 | --- | --- | --- |
 | `POST /runs/next` | all the time | The worker's name, pool, zone and version. |
 | `POST /runs/{id}/logs` | while a run runs | The run's log: what the script prints, its goals and steps, each call to a resource (name, operation, path, status, time; not bodies, not headers), and when it fails, bbrun's account of the failure. One such call stays open to hear a cancel at once. |
-| `POST /runs/{id}/done` | at the end | `succeeded` or `failed`, a one-line summary, the value returned (64 KiB at most), the error. |
+| `POST /runs/{id}/done` | at the end | `succeeded` or `failed`, a one-line summary, the value returned (64 KiB at most; 1 MiB for a call of Kombi's), the error, and the status and headers the script set. |
 
 The script decides what leaves: what it prints or returns is kept by srun and shown to
 the project's members. Paths are logged, so keep secrets out of paths and query strings.
