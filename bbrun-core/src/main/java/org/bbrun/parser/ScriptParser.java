@@ -24,7 +24,7 @@ public class ScriptParser {
         BaseErrorListener errorListener = new BaseErrorListener() {
             @Override
             public void syntaxError(Recognizer<?, ?> recognizer, Object offendingSymbol, int line, int charPositionInLine, String msg, RecognitionException e) {
-                errors.add(msg);
+                errors.add(msg + reservedWordHint(recognizer, offendingSymbol));
             }
         };
         lexer.removeErrorListeners();
@@ -38,6 +38,24 @@ public class ScriptParser {
         return (org.bbrun.ast.ExpressionNode) new AstBuilder().visit(tree.expression());
     }
 
+    /**
+     * When the error is at a reserved word written where a name goes ({@code let in = 1},
+     * {@code for get in list}, {@code to = 2}), says so: ANTLR alone reports
+     * "no viable alternative at input 'forget'".
+     */
+    static String reservedWordHint(Recognizer<?, ?> recognizer, Object offendingSymbol) {
+        if (!(offendingSymbol instanceof Token token) || !(recognizer instanceof Parser parser)) return "";
+        String literal = parser.getVocabulary().getLiteralName(token.getType());
+        if (literal == null || !literal.matches("'[a-z]+'")) return "";
+        TokenStream tokens = parser.getInputStream();
+        if (tokens instanceof BufferedTokenStream buffered) buffered.fill();
+        int index = token.getTokenIndex();
+        String before = index > 0 ? tokens.get(index - 1).getText() : "";
+        boolean namePosition = List.of("let", "for", "function").contains(before)
+                || index + 1 < tokens.size() && "=".equals(tokens.get(index + 1).getText());
+        return namePosition ? " (" + literal + " is a reserved word: it cannot name a variable, a loop variable or a function)" : "";
+    }
+
     public static ScriptNode parse(String scriptContent) {
         CharStream stream = CharStreams.fromString(scriptContent);
         BBRunLexer lexer = new BBRunLexer(stream);
@@ -48,7 +66,7 @@ public class ScriptParser {
         BaseErrorListener errorListener = new BaseErrorListener() {
             @Override
             public void syntaxError(Recognizer<?, ?> recognizer, Object offendingSymbol, int line, int charPositionInLine, String msg, RecognitionException e) {
-                errors.add("Line " + line + ":" + charPositionInLine + " " + msg);
+                errors.add("Line " + line + ":" + charPositionInLine + " " + msg + reservedWordHint(recognizer, offendingSymbol));
             }
         };
 

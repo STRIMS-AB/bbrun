@@ -144,7 +144,7 @@ Object order = result.value();          // maps, lists and plain values, ready t
 | Database | `type: sql`, with `engine: postgresql` (or `sqlserver`, `h2`; `mysql`, `mariadb`, `oracle` with their driver in `libraries`), `host`, `port`, `database`; without an engine, an embedded database made from `data` | `query` `execute`, values through `?` |
 | Queue | `type: queue` | `send` `receive` `peek` |
 | Email | `type: email` | `send` `outbox` |
-| Files | `type: file` | `get` `put` `list` `delete` |
+| Files | `type: file`, `dir: "files"` (the folder, relative to `bbrun.yaml`; made when missing) | `get` `put` `list` `delete` |
 | A service of the host | Java: `IntegrationEngine.create().service("kfig", handler)` | whatever the host answers |
 
 A service bbrun does not reach by itself (MySQL's or Oracle's database, whose drivers bbrun

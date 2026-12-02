@@ -45,8 +45,9 @@ final class Builtins {
             }
             case "authenticate" -> {
                 if (args.size() != 2) throw new RuntimeException("authenticate(resource, {type, ...}) takes two arguments");
-                String resource = args.get(0) instanceof IdentifierNode id && !ctx.hasVariable(id.name())
-                        ? id.name() : String.valueOf(in.evaluate(args.get(0)));
+                Object target = args.get(0) instanceof IdentifierNode id && !ctx.hasVariable(id.name())
+                        ? id.name() : in.evaluate(args.get(0));
+                String resource = target instanceof ResourceRef ref ? ref.name() : String.valueOf(target);
                 Object auth = in.evaluate(args.get(1));
                 if (auth != null && !(auth instanceof Map<?, ?>)) {
                     throw new RuntimeException("authenticate: the second argument is an object like {\"type\": \"bearer\", \"token\": t}");

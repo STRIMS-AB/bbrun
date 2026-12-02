@@ -55,6 +55,37 @@ public class ControlFlowTest {
     }
 
     @Test
+    void elseIfTestsItsOwnCondition() {
+        BBRun bbrun = mockBBRun("orderService");
+        for (int value : new int[] {1, 5, 7, 20}) {
+            String script = """
+                    let value = %d
+                    let branch = ""
+                    if value > 10 {
+                        branch = "big"
+                    } else if value == 5 {
+                        branch = "five"
+                    } else if value == 7 {
+                        branch = "seven"
+                    } else {
+                        branch = "other"
+                    }
+                    let expected = {"1": "other", "5": "five", "7": "seven", "20": "big"}["${value}"]
+                    assert branch == expected
+                    let reached = false
+                    if value > 100 {
+                        reached = true
+                    } else if value > 50 {
+                        reached = true
+                    }
+                    assert not reached
+                    """.formatted(value);
+            ExecutionResult res = bbrun.execute(script);
+            assertTrue(res.isSuccess(), value + ": " + res.errorMessage());
+        }
+    }
+
+    @Test
     void forEachOverListWithBreak() {
         BBRun bbrun = mockBBRun("orderService");
 

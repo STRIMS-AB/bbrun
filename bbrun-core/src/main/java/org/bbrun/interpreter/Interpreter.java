@@ -384,6 +384,9 @@ public class Interpreter {
             throw new RuntimeException("Verb requests must target a resource: use '" + n.verb() +
                     " resource.\"/path\"' (like resource.get(\"/path\"))");
         }
+        if (context.hasVariable(targetRes) && context.getVariable(targetRes) instanceof ResourceRef ref) {
+            targetRes = ref.name();
+        }
         String path = interpolatePath(n.path());
         Object body = n.body() != null ? evaluate(n.body()) : null;
         List<Object> args = new ArrayList<>();
@@ -480,7 +483,8 @@ public class Interpreter {
     private boolean isResourceMethodCall(ExpressionNode expression) {
         return expression instanceof MethodCallNode n
                 && n.object() instanceof IdentifierNode id
-                && context.getResourceContext().hasHandler(id.name());
+                && (context.getResourceContext().hasHandler(id.name())
+                    || context.hasVariable(id.name()) && context.getVariable(id.name()) instanceof ResourceRef);
     }
 
     private String decapitalize(String s) {
@@ -548,7 +552,7 @@ public class Interpreter {
     }
 
     private Object compareValues(String op, Object left, Object right) {
-        return evaluateBinaryOp(new BinaryOpNode(op, new LiteralNode(left, 0), new LiteralNode(right, 0), 0));
+        return binary(op, left, right);
     }
 
     private String shortText(Object o) {
@@ -668,6 +672,10 @@ public class Interpreter {
         if (context.hasVariable(name)) {
             return context.getVariable(name);
         }
+        // The name of a configured resource is a value: passed to a function, its calls still go to it
+        if (context.getResourceContext() != null && context.getResourceContext().hasHandler(name)) {
+            return new ResourceRef(name);
+        }
         return null;
     }
 
@@ -734,13 +742,18 @@ public class Interpreter {
         }
         Object obj = evaluate(n.object());
         String method = n.methodName();
+        if (obj instanceof ResourceRef ref) {
+            return executeResourceCallExpression(ref.name(), method, n.arguments());
+        }
         if (obj instanceof String s) {
             List<Object> a = new ArrayList<>();
             for (ExpressionNode arg : n.arguments()) a.add(evaluate(arg));
             return Builtins.stringMethod(s, method, a, n.line());
         }
-        if (obj instanceof List<?> l && "length".equals(method)) {
-            return l.size();
+        if (obj instanceof List<?> l) {
+            List<Object> a = new ArrayList<>();
+            for (ExpressionNode arg : n.arguments()) a.add(evaluate(arg));
+            return listMethod(l, method, a, n.line());
         }
         if (obj instanceof org.bbrun.runtime.WebSocketConnection socket) {
             return socketMethod(socket, method, n);
@@ -807,16 +820,42 @@ public class Interpreter {
         };
     }
 
-    private Object evaluateBinaryOp(BinaryOpNode n) {
-        Object left = evaluate(n.left());
-        Object right = evaluate(n.right());
-        String op = n.operator();
+    /** A list's methods: {@code contains} and {@code indexOf} compare as {@code ==} does. */
+    private static Object listMethod(List<?> l, String method, List<Object> a, int line) {
+        return switch (method) {
+            case "length", "size" -> l.size();
+            case "contains", "indexOf" -> {
+                if (a.size() != 1) {
+                    throw new RuntimeException(method + "() on a list takes one argument, not " + a.size() + " (line " + line + ")");
+                }
+                int index = -1;
+                for (int i = 0; i < l.size() && index < 0; i++) {
+                    if (sameValue(l.get(i), a.get(0))) index = i;
+                }
+                yield "contains".equals(method) ? (Object) (index >= 0) : (Object) index;
+            }
+            default -> throw new RuntimeException("No method " + method + "() on a list at line " + line
+                    + "; a list has length(), size(), contains(x) and indexOf(x)");
+        };
+    }
 
+    private Object evaluateBinaryOp(BinaryOpNode n) {
+        String op = n.operator();
+        // and/or stop at the left side when it decides: `x == null or x.contains("a")` never calls a method on null
+        if ("and".equals(op)) {
+            return isTruthy(evaluate(n.left())) && isTruthy(evaluate(n.right()));
+        }
+        if ("or".equals(op)) {
+            return isTruthy(evaluate(n.left())) || isTruthy(evaluate(n.right()));
+        }
+        return binary(op, evaluate(n.left()), evaluate(n.right()));
+    }
+
+    /** An operator other than and/or, on its two values. */
+    private Object binary(String op, Object left, Object right) {
         return switch (op) {
             case "==" -> sameValue(left, right);
             case "!=" -> !sameValue(left, right);
-            case "and" -> isTruthy(left) && isTruthy(right);
-            case "or" -> isTruthy(left) || isTruthy(right);
             case "<" -> compare(left, right) < 0;
             case "<=" -> compare(left, right) <= 0;
             case ">" -> compare(left, right) > 0;
@@ -934,6 +973,7 @@ public class Interpreter {
         if (o instanceof org.bbrun.runtime.BinaryBody) return "bytes";
         if (o instanceof org.bbrun.runtime.WebSocketConnection) return "a websocket";
         if (o instanceof ResponseObject) return "a response";
+        if (o instanceof ResourceRef ref) return "the resource " + ref.name();
         return o.getClass().getSimpleName();
     }
 
@@ -1217,7 +1257,8 @@ public class Interpreter {
     private String formatOutput(Object o) {
         if (o instanceof String s) return s;
         if (o instanceof Number || o instanceof Boolean) return String.valueOf(o);
-        if (o instanceof org.bbrun.runtime.BinaryBody || o instanceof org.bbrun.runtime.WebSocketConnection) return o.toString();
+        if (o instanceof org.bbrun.runtime.BinaryBody || o instanceof org.bbrun.runtime.WebSocketConnection
+                || o instanceof ResourceRef) return o.toString();
         if (o instanceof ResponseObject r) {
             Map<String, Object> shown = new LinkedHashMap<>();
             shown.put("status", r.status());

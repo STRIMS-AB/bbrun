@@ -232,4 +232,114 @@ class LanguageFeaturesTest {
         assertTrue(r.isSuccess(), r.errorMessage());
         assertTrue(lines.contains("WARN 2 left in the queue"), lines.toString());
     }
+
+    @Test
+    void aResourceIsAValueAFunctionCanCall() throws IOException {
+        ExecutionResult r = run("""
+                function createOrder(api, total) {
+                    api.post("/orders", {"total": total})
+                    return response.body.id
+                }
+                let id = createOrder(shop, 30)
+                assert response.status == 201
+                assert response.body.total == 30
+                assert id == response.body.id
+
+                let api = shop
+                api.post("/orders", {"total": 5})
+                assert response.body.total == 5
+                post {"total": 7} to api."/orders"
+                assert response.body.total == 7
+                assert shop != null and api == shop
+                assert "calls go to ${api}" == "calls go to shop"
+                """);
+        assertTrue(r.isSuccess(), r.errorMessage());
+    }
+
+    @Test
+    void andAndOrStopAtTheLeftSideWhenItDecides() throws IOException {
+        ExecutionResult r = run("""
+                let summary = null
+                assert summary == null or summary.contains("timeout")
+                assert not (summary != null and summary.contains("timeout"))
+                let ok = summary == null or undefinedFunction()
+                assert ok
+                if summary != null and summary.length() > 3 {
+                    abort "never reached"
+                }
+                let summary = "a timeout"
+                assert summary == null or summary.contains("timeout")
+                assert summary != null and summary.contains("timeout")
+                """);
+        assertTrue(r.isSuccess(), r.errorMessage());
+
+        r = run("""
+                let summary = null
+                assert summary != null or summary.contains("timeout")
+                """);
+        assertFalse(r.isSuccess());
+        assertTrue(r.errorMessage().contains("No method contains() on null"), r.errorMessage());
+    }
+
+    @Test
+    void statusAndHeaderAreNamesOutsideTheirStatements() throws IOException {
+        ExecutionResult r = run("""
+                let seen = []
+                for status in [200, 201] {
+                    let seen = seen + [status]
+                }
+                assert seen == [200, 201]
+                let header = "x-trace"
+                header = header + "-id"
+                assert header == "x-trace-id"
+                function check(status, header) {
+                    return "${header}: ${status}"
+                }
+                assert check(404, "a") == "a: 404"
+                let status = {"code": 3}
+                status.code = 4
+                assert status.code == 4
+                shop.post("/orders", {"total": 1})
+                assert response.status == 201
+                """);
+        assertTrue(r.isSuccess(), r.errorMessage());
+    }
+
+    @Test
+    void aReservedWordWhereANameGoesIsNamed() throws IOException {
+        RuntimeException e = assertThrows(RuntimeException.class, () -> run("""
+                for get in [1, 2] {
+                    print "x"
+                }
+                """));
+        assertTrue(e.getMessage().contains("Line 1:4 no viable alternative at input 'forget' ('get' is a reserved word"), e.getMessage());
+
+        e = assertThrows(RuntimeException.class, () -> run("let in = 3\n"));
+        assertTrue(e.getMessage().contains("'in' is a reserved word"), e.getMessage());
+
+        e = assertThrows(RuntimeException.class, () -> run("assert 1 == 1 else\n"));
+        assertFalse(e.getMessage().contains("reserved word"), "only where a name goes: " + e.getMessage());
+    }
+
+    @Test
+    void aListHasContainsIndexOfAndLength() throws IOException {
+        ExecutionResult r = run("""
+                let names = ["ana", "bo"]
+                assert names.contains("bo")
+                assert not names.contains("cy")
+                assert names.indexOf("bo") == 1
+                assert names.indexOf("cy") == -1
+                assert [1, 2].contains(2.0) : "compares as == does"
+                assert [{"id": 1}].contains({"id": 1})
+                assert names.length() == 2 and names.size() == 2
+                """);
+        assertTrue(r.isSuccess(), r.errorMessage());
+
+        r = run("""
+                let names = ["ana"]
+                names.join(",")
+                """);
+        assertFalse(r.isSuccess());
+        assertTrue(r.errorMessage().contains("No method join() on a list at line 2"), r.errorMessage());
+    }
 }

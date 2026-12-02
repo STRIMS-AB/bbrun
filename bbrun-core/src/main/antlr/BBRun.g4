@@ -45,12 +45,20 @@ statement
 
 // function name(a, b) { ... return x }: its parameters and its own variables are its own.
 functionDecl
-    : 'function' IDENTIFIER '(' (IDENTIFIER (',' IDENTIFIER)*)? ')' block
+    : 'function' IDENTIFIER '(' (name (',' name)*)? ')' block
+    ;
+
+// A name a script gives (a variable, a loop variable, a parameter): `status` and `header` are
+// names too, outside their own statements `status(201)` and `header("a", "b")`
+name
+    : IDENTIFIER
+    | 'status'
+    | 'header'
     ;
 
 // x = value, order.status = "paid", order.items[0].qty = 2
 assignStatement
-    : IDENTIFIER assignStep* ASSIGN expression ';'?
+    : name assignStep* ASSIGN expression ';'?
     ;
 
 assignStep
@@ -86,12 +94,12 @@ headerStatement
     ;
 
 typedDeclaration
-    : IDENTIFIER IDENTIFIER ASSIGN expression ';'?
-    | IDENTIFIER LBRACKET RBRACKET IDENTIFIER ASSIGN expression ';'?
+    : IDENTIFIER name ASSIGN expression ';'?
+    | IDENTIFIER LBRACKET RBRACKET name ASSIGN expression ';'?
     ;
 
 variableDecl
-    : 'let' IDENTIFIER ASSIGN expression ';'?
+    : 'let' name ASSIGN expression ';'?
     ;
 
 verbRequestStatement
@@ -125,8 +133,8 @@ ifStatement
     ;
 
 forStatement
-    : 'for' IDENTIFIER 'in' expression '..' expression block  # ForRangeStatement
-    | 'for' IDENTIFIER 'in' expression block                  # ForEachStatement
+    : 'for' name 'in' expression '..' expression block  # ForRangeStatement
+    | 'for' name 'in' expression block                  # ForEachStatement
     ;
 
 breakStatement
@@ -226,7 +234,7 @@ primary
     | 'false'                                                          # BooleanFalse
     | 'null'                                                           # NullLiteral
     | path                                                             # PathExpr
-    | IDENTIFIER                                                       # IdentifierExpr
+    | name                                                             # IdentifierExpr
     | objectLiteral                                                    # ObjectLiteralExpr
     | arrayLiteral                                                     # ArrayLiteralExpr
     | '(' expression ')'                                               # GroupedExpr

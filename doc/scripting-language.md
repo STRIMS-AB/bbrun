@@ -86,6 +86,7 @@ latest lines (`dropped()` counts the older ones).
 | Response  | result of any resource call, see [Response](#response) |
 | Bytes     | a file's or a decoded text's raw bytes: `bytes("logo.png")`, see [Bytes](#bytes-files-that-are-not-text) |
 | WebSocket | an open socket: `api.websocket("/path")`, see [WebSockets](#websockets) |
+| Resource  | a configured resource's name: `shopApi`; held in a variable or passed to a function, its calls still go to it (see [Functions](#functions)) |
 
 Numbers are stored as Java `long` when whole and `double` otherwise; arithmetic
 follows Java semantics (`5 / 2` is `2.5`, `5 == 5.0` is `true`).
@@ -168,7 +169,7 @@ Precedence, highest first:
 | `matches`  | `expr matches ModelName`                    |
 | contains   | `expr contains item`, `expr not contains item` |
 | `not`      | unary `not expr`                            |
-| `and` `or` | boolean operators                           |
+| `and` `or` | boolean operators, short-circuit (`and` binds tighter) |
 
 #### Joining lists
 
@@ -202,6 +203,15 @@ equality), a key in an object, or a part of a string.
 Truthiness: `false`, `null`, `0`, empty string, and empty collections are falsy;
 everything else is truthy. `not`, `and`, `or` and condition contexts use it.
 
+`and` and `or` short-circuit, wherever they are written (`assert`, `if`, `let`, a
+function's argument): the right side is evaluated only when the left side does not decide.
+`assert summary == null or summary.contains("timeout")` is safe when `summary` is `null`, and
+so is `if order != null and order.total > 0`. Both give `true` or `false`.
+
+There is no ternary operator (`a ? b : c`): use `if`/`else`. There are no regular
+expressions: `matches` checks a value against a model, and the string methods below
+(`contains`, `startsWith`, `endsWith`, `indexOf`, `split`, `replace`) work on plain text.
+
 ### Member access & indexing
 
 ```bbrun
@@ -219,6 +229,11 @@ print "  x  ".trim()               // "x"
 - String methods: `.toLowerCase()`, `.toUpperCase()`, `.trim()`, `.length()`,
   `.startsWith(s)`, `.endsWith(s)`, `.contains(s)`, `.indexOf(s)`, `.replace(a, b)`,
   `.split(separator)`, `.substring(from [, to])`. Another method is an error.
+- List methods: `.length()`, `.size()`, `.contains(x)`, `.indexOf(x)` (`-1` when absent).
+  `contains` and `indexOf` compare as `==` does (`[1, 2].contains(2.0)`,
+  `[{"id": 1}].contains({"id": 1})`); `names.contains("x")` is the same as the operator
+  `names contains "x"`. Another method is an error. Joining (`+`) and the built-ins `pluck`,
+  `find`, `keys` cover the rest.
 
 ### Built-in functions
 
@@ -316,8 +331,17 @@ embedded H2 database made from `data` when it does not. All arguments are evalua
 (string arguments get `${expr}` interpolation); all operations return a `response`
 whose body you can inspect or assert on.
 
+A `file` resource is a folder, named by its `dir` (required) in the configuration, relative
+to the configuration file (or absolute); the folder is made when missing, and every path a
+script gives stays inside it:
+
+```yaml
+resources:
+  labFiles: { type: file, dir: "secrets" }   # <folder of bbrun.yaml>/secrets
+```
+
 ```bbrun
-// file — root directory comes from the config `dir`
+// file — paths are relative to the resource's `dir`
 let doc = fileStore.get("reports/daily.json")     // {exists, content, error}
 fileStore.put("reports/daily.json", { "day": "…" }) // persists JSON (or raw text)
 assert fileStore.list("reports").length == 1       // array of {name, path, size}
@@ -574,6 +598,15 @@ assert order.total == 10
   and `assert` work inside it as outside.
 - It is called with as many arguments as it has parameters, or the script fails. A
   function may call itself, up to 200 calls deep.
+- A resource is passed like any other value, and its calls go to that resource:
+
+  ```bbrun
+  function askForAccount(pages, email) {
+      pages.post("/sign-up", form({"email": email}))
+      return response.status
+  }
+  assert askForAccount(keybePages, "rider@example.com") == 303
+  ```
 - A function of the script wins over a built-in function of the same name.
 
 ### Conditionals
@@ -673,8 +706,7 @@ response), for whoever runs the script; `ExecutionResult.reason()` holds only
 the author's words (`assert body.weightKg > 0 : "weightKg must be positive"`
 gives `weightKg must be positive`), for a host to show its own callers.
 
-Variables are not reassignable, so express lookups as reads
-(`ledger[params.id]`) rather than accumulate-and-return.
+Prefer lookups as reads (`ledger[params.id]`) to accumulating a value and returning it.
 
 ### Embedded invocation inputs
 
@@ -789,26 +821,31 @@ statement       : functionDecl | typedDeclaration | variableDecl | assignStateme
                 | validateStatement | assertStatement | warnStatement
                 | printStatement | ifStatement | forStatement | returnStatement
                 | breakStatement | abortStatement
+                | statusStatement | headerStatement
                 | goalStatement | stepStatement | cleanupStatement | includeStatement
                 | expressionStatement | ';' ;
+
+name            : IDENTIFIER | 'status' | 'header' ;   // a variable, loop variable or parameter
+statusStatement : 'status' '(' expression ')' ;
+headerStatement : 'header' '(' expression ',' expression ')' ;
 
 goalStatement   : 'goal' expression ;
 stepStatement   : 'step' expression block ;
 cleanupStatement: 'cleanup' block ;
 includeStatement: 'include' STRING ;
 
-typedDeclaration: IDENTIFIER IDENTIFIER '=' expression
-                | IDENTIFIER '[' ']' IDENTIFIER '=' expression ;
-variableDecl    : 'let' IDENTIFIER '=' expression ;
-assignStatement : IDENTIFIER ('.' IDENTIFIER | '[' expression ']')* '=' expression ;
-functionDecl    : 'function' IDENTIFIER '(' (IDENTIFIER (',' IDENTIFIER)*)? ')' block ;
+typedDeclaration: IDENTIFIER name '=' expression
+                | IDENTIFIER '[' ']' name '=' expression ;
+variableDecl    : 'let' name '=' expression ;
+assignStatement : name ('.' IDENTIFIER | '[' expression ']')* '=' expression ;
+functionDecl    : 'function' IDENTIFIER '(' (name (',' name)*)? ')' block ;
 assertStatement : 'assert' expression (':' expression)? ;
 warnStatement   : 'warn' expression (':' expression)? ;
 mapStatement    : 'map' expression 'using' STRING ('as' IDENTIFIER)? ;
 validateStatement: 'validate' expression 'as' IDENTIFIER (':' STRING)? ;
 ifStatement     : 'if' expression block ('else' 'if' expression block)* ('else' block)? ;
-forStatement    : 'for' IDENTIFIER 'in' expression '..' expression block   // range
-                | 'for' IDENTIFIER 'in' expression block ;                 // for-each
+forStatement    : 'for' name 'in' expression '..' expression block   // range
+                | 'for' name 'in' expression block ;                 // for-each
 breakStatement  : 'break' ;
 returnStatement : 'return' expression ;        // mock handlers: respond(200, expr); top level: flow value
 abortStatement  : 'abort' expression? ;
@@ -822,13 +859,19 @@ expression      : primary
                 | expression ('=='|'!='|'<'|'>'|'<='|'>=') expression
                 | expression 'matches' IDENTIFIER | expression 'contains' expression
                 | expression 'not' 'contains' expression | 'not' expression
-                | expression 'and' expression | expression 'or' expression ;
+                | expression 'and' expression | expression 'or' expression ;  // short-circuit
 ```
 
-Reserved words: `use`, `let`, `map`, `validate`, `as`, `assert`, `warn`,
+Reserved words: `let`, `map`, `using`, `validate`, `as`, `assert`, `warn`,
 `print`, `if`, `else`, `for`, `in`, `break`, `return`, `abort`, `true`, `false`,
 `null`, `matches`, `contains`, `not`, `and`, `or`, `get`, `post`, `put`,
-`patch`, `delete`, `to`, `goal`, `step`, `cleanup`, `include`, `function`.
+`patch`, `delete`, `to`, `goal`, `step`, `cleanup`, `include`, `function`. None of
+them names a variable, a loop variable, a parameter or a function: `for get in list` fails
+with `'get' is a reserved word`.
+
+`status` and `header` are statements (`status(201)`, `header("Location", url)`) and
+names everywhere else: `for status in [200, 201]`, `let header = "x-trace"`,
+`function check(status)`. Only a function cannot be called `status` or `header`.
 
 Operation names such as `query`, `execute`, `send`, `receive`, `peek`, `list`,
 `outbox` are **not** reserved: expression `.` + keyword is only matched in

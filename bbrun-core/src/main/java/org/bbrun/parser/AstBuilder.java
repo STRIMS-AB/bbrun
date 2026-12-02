@@ -24,7 +24,7 @@ public class AstBuilder extends BBRunBaseVisitor<Object> {
 
     @Override
     public Object visitVariableDecl(BBRunParser.VariableDeclContext ctx) {
-        String name = ctx.IDENTIFIER().getText();
+        String name = ctx.name().getText();
         ExpressionNode value = (ExpressionNode) visit(ctx.expression());
         return new VariableNode(name, value, ctx.getStart().getLine());
     }
@@ -32,8 +32,8 @@ public class AstBuilder extends BBRunBaseVisitor<Object> {
     @Override
     public Object visitTypedDeclaration(BBRunParser.TypedDeclarationContext ctx) {
         boolean array = ctx.LBRACKET() != null && ctx.RBRACKET() != null;
-        String typeName = ctx.IDENTIFIER(0).getText();
-        String name = ctx.IDENTIFIER(1).getText();
+        String typeName = ctx.IDENTIFIER().getText();
+        String name = ctx.name().getText();
         ExpressionNode value = (ExpressionNode) visit(ctx.expression());
         return new TypedVariableDeclNode(typeName, array, name, value, ctx.getStart().getLine());
     }
@@ -80,15 +80,15 @@ public class AstBuilder extends BBRunBaseVisitor<Object> {
     @Override
     public Object visitFunctionDecl(BBRunParser.FunctionDeclContext ctx) {
         List<String> names = new ArrayList<>();
-        for (int i = 1; i < ctx.IDENTIFIER().size(); i++) {
-            String param = ctx.IDENTIFIER(i).getText();
+        for (BBRunParser.NameContext nameCtx : ctx.name()) {
+            String param = nameCtx.getText();
             if (names.contains(param)) {
-                throw new RuntimeException("Line " + ctx.getStart().getLine() + ": function " + ctx.IDENTIFIER(0).getText()
+                throw new RuntimeException("Line " + ctx.getStart().getLine() + ": function " + ctx.IDENTIFIER().getText()
                         + " names the parameter " + param + " twice");
             }
             names.add(param);
         }
-        return new FunctionDeclNode(ctx.IDENTIFIER(0).getText(), List.copyOf(names), extractBlock(ctx.block()), ctx.getStart().getLine());
+        return new FunctionDeclNode(ctx.IDENTIFIER().getText(), List.copyOf(names), extractBlock(ctx.block()), ctx.getStart().getLine());
     }
 
     @Override
@@ -101,11 +101,11 @@ public class AstBuilder extends BBRunBaseVisitor<Object> {
                 steps.add(new AssignStep(step.IDENTIFIER() != null ? step.IDENTIFIER().getText() : step.keyword().getText(), null));
             }
         }
-        int to = ctx.assignStep().isEmpty() ? ctx.IDENTIFIER().getSymbol().getStopIndex()
+        int to = ctx.assignStep().isEmpty() ? ctx.name().getStop().getStopIndex()
                 : ctx.assignStep(ctx.assignStep().size() - 1).getStop().getStopIndex();
         String target = ctx.getStart().getInputStream()
                 .getText(org.antlr.v4.runtime.misc.Interval.of(ctx.getStart().getStartIndex(), to));
-        return new AssignNode(ctx.IDENTIFIER().getText(), steps, (ExpressionNode) visit(ctx.expression()),
+        return new AssignNode(ctx.name().getText(), steps, (ExpressionNode) visit(ctx.expression()),
                 ctx.getStart().getLine(), target);
     }
 
@@ -117,17 +117,22 @@ public class AstBuilder extends BBRunBaseVisitor<Object> {
 
     @Override
     public Object visitIfStatement(BBRunParser.IfStatementContext ctx) {
+        // if a {..} else if b {..} else {..}: each `else if` is an if inside the else before it
+        int conditions = ctx.expression().size();
+        List<StatementNode> elseBody = ctx.block().size() > conditions ? extractBlock(ctx.block(conditions)) : List.of();
+        for (int i = conditions - 1; i >= 1; i--) {
+            ExpressionNode condition = (ExpressionNode) visit(ctx.expression(i));
+            elseBody = List.of(new IfNode(condition, extractBlock(ctx.block(i)), elseBody, ctx.expression(i).getStart().getLine()));
+        }
         ExpressionNode condition = (ExpressionNode) visit(ctx.expression(0));
-        List<StatementNode> thenBody = extractBlock(ctx.block(0));
-        List<StatementNode> elseBody = ctx.block().size() > 1 ? extractBlock(ctx.block(1)) : List.of();
-        return new IfNode(condition, thenBody, elseBody, ctx.getStart().getLine());
+        return new IfNode(condition, extractBlock(ctx.block(0)), elseBody, ctx.getStart().getLine());
     }
 
     @Override
     public Object visitForRangeStatement(BBRunParser.ForRangeStatementContext ctx) {
         ExpressionNode start = (ExpressionNode) visit(ctx.expression(0));
         ExpressionNode end = (ExpressionNode) visit(ctx.expression(1));
-        String varName = ctx.IDENTIFIER().getText();
+        String varName = ctx.name().getText();
         List<StatementNode> body = extractBlock(ctx.block());
         return new ForNode(varName, start, end, null, body, ctx.getStart().getLine());
     }
@@ -135,7 +140,7 @@ public class AstBuilder extends BBRunBaseVisitor<Object> {
     @Override
     public Object visitForEachStatement(BBRunParser.ForEachStatementContext ctx) {
         ExpressionNode collection = (ExpressionNode) visit(ctx.expression());
-        String varName = ctx.IDENTIFIER().getText();
+        String varName = ctx.name().getText();
         List<StatementNode> body = extractBlock(ctx.block());
         return new ForNode(varName, null, null, collection, body, ctx.getStart().getLine());
     }
@@ -349,7 +354,7 @@ public class AstBuilder extends BBRunBaseVisitor<Object> {
 
     @Override
     public Object visitIdentifierExpr(BBRunParser.IdentifierExprContext ctx) {
-        return new IdentifierNode(ctx.IDENTIFIER().getText(), ctx.getStart().getLine());
+        return new IdentifierNode(ctx.name().getText(), ctx.getStart().getLine());
     }
 
     @Override
