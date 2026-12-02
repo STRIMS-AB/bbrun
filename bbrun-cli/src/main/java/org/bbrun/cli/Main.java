@@ -25,6 +25,8 @@ import java.util.concurrent.atomic.AtomicReference;
 
 @Command(
         name = "bbrun",
+        // --help and --version, on bbrun and (INHERIT) on each of its commands
+        scope = CommandLine.ScopeType.INHERIT,
         mixinStandardHelpOptions = true,
         version = "bbrun " + Main.VERSION,
         description = "BBRun - Scripting language for testing & integration with resource abstractions and DRef validation",
