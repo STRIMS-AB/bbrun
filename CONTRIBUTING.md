@@ -1,6 +1,7 @@
 # Contributing to bbrun
 
 Bug reports, proposals and pull requests are welcome.
+Everyone who takes part follows the [code of conduct](CODE_OF_CONDUCT.md).
 
 ## How bbrun is put together
 
