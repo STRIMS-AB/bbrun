@@ -57,7 +57,7 @@ yours.
    ```
 
    ```text
-   2026-12-02T16:35:26Z [dc1-worker-1] bbrun 1.1.0: runs of pool dc1 at https://srun.dev/acme/prd/api, 2 at a time
+   2026-12-02T16:35:26Z [dc1-worker-1] bbrun 1.2.0: runs of pool dc1 at https://srun.dev/acme/prd/api, 2 at a time
    2026-12-02T16:35:26Z [dc1-worker-1] resources of /etc/bbrun/bbrun.yaml (production): ledger, stock
    2026-12-02T16:35:26Z [dc1-worker-1] scripts read no files and no environment variables
    ```

@@ -281,7 +281,7 @@ scripts, and sends the log where the host wants it.
 <dependency>
     <groupId>org.bbrun</groupId>
     <artifactId>bbrun-core</artifactId>
-    <version>1.1.0</version>
+    <version>1.2.0</version>
 </dependency>
 ```
 
@@ -319,7 +319,7 @@ and `org.bbrun:bbrun-core` on Maven Central. One tag starts both.
    GitHub builds the executables and `bbrun-core` with them.
 3. Set the version (`version` in `build.gradle`, and the one the command reports in
    `bbrun-cli/.../Main.java`), commit, and push a tag of the same version:
-   `git tag v1.1.0 && git push origin v1.1.0`.
+   `git tag v1.2.0 && git push origin v1.2.0`.
 4. `.github/workflows/release.yml` builds the executable on each platform, runs the
    examples with it (`dist/native.sh --check`), and publishes the GitHub release with
    `bbrun-<version>-<platform>.tar.gz`, `checksums.txt` and `bbrun.rb`. It stops if the
