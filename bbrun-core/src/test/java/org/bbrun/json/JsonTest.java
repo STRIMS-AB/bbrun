@@ -29,6 +29,7 @@ import java.util.Optional;
 import java.util.TreeSet;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -247,10 +248,21 @@ class JsonTest {
     }
 
     @Test
-    void aValueThatHoldsItselfFailsInsteadOfOverflowingTheStack() {
+    void aValueThatHoldsItselfFailsInsteadOfOverflowingTheStack() throws InterruptedException {
         List<Object> list = new ArrayList<>();
         list.add(list);
-        JsonException e = assertThrows(JsonException.class, () -> Json.write(list));
+        // On a thread with Linux's default stack (1 MB on x64): a Mac gives its threads more
+        Throwable[] thrown = new Throwable[1];
+        Thread small = new Thread(null, () -> {
+            try {
+                Json.write(list);
+            } catch (Throwable t) {
+                thrown[0] = t;
+            }
+        }, "1 MB stack", 1 << 20);
+        small.start();
+        small.join();
+        JsonException e = assertInstanceOf(JsonException.class, thrown[0]);
         assertTrue(e.getMessage().contains("does it hold itself?"), e.getMessage());
     }
 }

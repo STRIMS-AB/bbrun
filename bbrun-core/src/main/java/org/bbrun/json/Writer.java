@@ -58,7 +58,7 @@ import java.util.UUID;
 final class Writer {
 
     /** Deeper values are refused: a value that holds itself fails instead of exhausting the stack. */
-    static final int MAX_DEPTH = 2048;
+    static final int MAX_DEPTH = 512;
 
     private static final char[] HEX = "0123456789abcdef".toCharArray();
     private static final DateTimeFormatter SECONDS = DateTimeFormatter.ofPattern("HH:mm:ss");
