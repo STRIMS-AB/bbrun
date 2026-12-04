@@ -1,8 +1,8 @@
 package org.bbrun.interpreter;
 
-import com.alibaba.fastjson2.JSON;
 import org.bbrun.ast.ExpressionNode;
 import org.bbrun.ast.Expressions.IdentifierNode;
+import org.bbrun.json.Json;
 import org.bbrun.runtime.BinaryBody;
 import org.bbrun.runtime.CallOptions;
 import org.bbrun.runtime.RequestBody;
@@ -100,13 +100,13 @@ final class Builtins {
                 yield new CallOptions(duration(v));
             }
             case "readText" -> read(path(in, args, name));
-            case "readJson" -> JSON.parse(read(path(in, args, name)));
+            case "readJson" -> Json.parse(read(path(in, args, name)));
             case "readCsv" -> csv(read(path(in, args, name)));
             case "parseJson" -> {
                 Object text = in.evaluate(args.get(0));
-                yield text == null ? null : JSON.parse(String.valueOf(text));
+                yield text == null ? null : Json.parse(String.valueOf(text));
             }
-            case "toJson" -> JSON.toJSONString(args.isEmpty() ? null : in.evaluate(args.get(0)));
+            case "toJson" -> Json.write(args.isEmpty() ? null : in.evaluate(args.get(0)));
             case "keys" -> new ArrayList<>(map(in, args, 0, name).keySet().stream().map(String::valueOf).toList());
             case "pluck" -> {
                 List<Object> out = new ArrayList<>();
@@ -138,7 +138,7 @@ final class Builtins {
             case "jwtClaims" -> {
                 String[] parts = String.valueOf(in.evaluate(args.get(0))).split("\\.");
                 if (parts.length < 2) throw new RuntimeException("jwtClaims(): not a JWT");
-                yield JSON.parse(new String(java.util.Base64.getUrlDecoder().decode(parts[1].replace("=", "")), StandardCharsets.UTF_8));
+                yield Json.parse(new String(java.util.Base64.getUrlDecoder().decode(parts[1].replace("=", "")), StandardCharsets.UTF_8));
             }
             case "sha256Hex" -> {
                 Object v = in.evaluate(args.get(0));

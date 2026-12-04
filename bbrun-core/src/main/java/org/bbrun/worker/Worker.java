@@ -1,7 +1,5 @@
 package org.bbrun.worker;
 
-import com.alibaba.fastjson2.JSONArray;
-import com.alibaba.fastjson2.JSONObject;
 import org.bbrun.IntegrationEngine;
 
 import java.io.IOException;
@@ -12,6 +10,7 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
@@ -137,7 +136,7 @@ public final class Worker {
 
     /** One slot: take the next run, run it, again. */
     private void slot() {
-        JSONObject ask = JSONObject.of("worker", name, "pool", pool, "version", version, "waitSeconds", WAIT_SECONDS);
+        Map<String, Object> ask = Runs.object("worker", name, "pool", pool, "version", version, "waitSeconds", WAIT_SECONDS);
         if (zone != null) ask.put("zone", zone);
         long backoff = FIRST_BACKOFF;
         while (!stopping) {
@@ -152,13 +151,14 @@ public final class Worker {
                     continue;
                 }
                 // [the run] it took, or [] when none came due while it waited
-                JSONArray taken = next.ok() ? next.list() : null;
+                List<Object> taken = next.ok() ? next.list() : null;
                 if (taken != null && taken.isEmpty()) {
                     backoff = FIRST_BACKOFF;
                     continue;
                 }
-                JSONObject run = taken != null ? taken.getJSONObject(0) : null;
-                if (run == null || run.getString("id") == null) {
+                Map<String, Object> run = taken != null ? Runs.asObject(taken.getFirst()) : null;
+                String id = run != null ? Runs.string(run, "id") : null;
+                if (id == null) {
                     // a refused key, a pool or zone srun does not allow, srun in trouble: not in a tight loop
                     say.accept("srun gave no run (" + next.message() + "); asking again in " + backoff / 1000 + " s");
                     Thread.sleep(backoff);
@@ -169,12 +169,13 @@ public final class Worker {
                 busy.add(Thread.currentThread());
                 try {
                     // a job's run names its job; a call of Kombi's what it answers ("GET /accounts/{id} of payments/ledger")
-                    String of = run.getString("job") != null ? run.getString("job") : run.getString("jobName");
-                    say.accept(run.getString("id") + " of " + of + ": started");
+                    String job = Runs.string(run, "job");
+                    String of = job != null ? job : Runs.string(run, "jobName");
+                    say.accept(id + " of " + of + ": started");
                     String how = task.run(run);
-                    say.accept(run.getString("id") + " of " + of + ": " + how);
+                    say.accept(id + " of " + of + ": " + how);
                 } catch (RuntimeException e) {
-                    say.accept(run.getString("id") + ": " + e);
+                    say.accept(id + ": " + e);
                 } finally {
                     busy.remove(Thread.currentThread());
                 }

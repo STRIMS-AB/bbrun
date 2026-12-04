@@ -1,7 +1,7 @@
 package org.bbrun.runtime;
 
-import com.alibaba.fastjson2.JSON;
 import org.bbrun.config.ResourceDefinition;
+import org.bbrun.json.Json;
 import dev.iconn.api.Resource;
 import dev.iconn.api.database.DatabaseResource;
 import dev.iconn.api.email.CapturedEmails;
@@ -268,7 +268,7 @@ public class IconnResourceHandler implements ResourceHandler, ResourceContextAwa
         if (value == null) {
             stmt.setNull(index, java.sql.Types.NULL);
         } else if (value instanceof Map<?, ?> || value instanceof List<?>) {
-            stmt.setString(index, JSON.toJSONString(value));   // a JSON column, or a value kept as text
+            stmt.setString(index, Json.write(value));   // a JSON column, or a value kept as text
         } else if (value instanceof Double d && d == Math.rint(d) && !d.isInfinite() && Math.abs(d) < 1e15) {
             stmt.setLong(index, d.longValue());
         } else {
@@ -392,7 +392,7 @@ public class IconnResourceHandler implements ResourceHandler, ResourceContextAwa
             builder.header("Content-Type", bytes.contentType() != null ? bytes.contentType() : "application/octet-stream");
         } else {
             if (body != null) {
-                builder.body(body instanceof String s ? s : JSON.toJSONString(body));
+                builder.body(body instanceof String s ? s : Json.write(body));
             }
             builder.header("Content-Type", "application/json");
         }
@@ -470,7 +470,7 @@ public class IconnResourceHandler implements ResourceHandler, ResourceContextAwa
             return null;
         }
         try {
-            return JSON.parse(body);
+            return Json.parse(body);
         } catch (Exception e) {
             return body;
         }

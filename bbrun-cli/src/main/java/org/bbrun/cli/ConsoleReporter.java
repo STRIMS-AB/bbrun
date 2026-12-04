@@ -1,10 +1,8 @@
 package org.bbrun.cli;
 
-import com.alibaba.fastjson2.JSON;
-import com.alibaba.fastjson2.JSONWriter;
 import org.bbrun.interpreter.ExecutionResult;
-
 import org.bbrun.interpreter.StepResult;
+import org.bbrun.json.Json;
 
 import java.nio.file.Path;
 import java.util.List;
@@ -162,7 +160,7 @@ public class ConsoleReporter {
             item.put("result", resultJson(r.getValue()));
             out.add(item);
         }
-        System.out.println(JSON.toJSONString(out, JSONWriter.Feature.PrettyFormat));
+        System.out.println(Json.writePretty(out));
     }
 
     private static String firstLine(String s) {
@@ -171,7 +169,7 @@ public class ConsoleReporter {
     }
 
     public void printResultJson(ExecutionResult result) {
-        System.out.println(JSON.toJSONString(resultJson(result), JSONWriter.Feature.PrettyFormat));
+        System.out.println(Json.writePretty(resultJson(result)));
     }
 
     /**

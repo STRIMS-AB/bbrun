@@ -1,6 +1,6 @@
 package org.bbrun.validation;
 
-import com.alibaba.fastjson2.JSON;
+import org.bbrun.json.Json;
 import dev.dref.DomainModel;
 import dev.dref.DrefValidator;
 import dev.regl.ValidationError;
@@ -62,9 +62,9 @@ public class DrefValidatorBridge {
         if (target instanceof Map<?, ?> m) {
             dataMap = (Map<String, Object>) m;
         } else if (target instanceof String s) {
-            dataMap = JSON.parseObject(s, Map.class);
+            dataMap = Json.parseObject(s);
         } else if (target != null) {
-            dataMap = JSON.parseObject(JSON.toJSONString(target), Map.class);
+            dataMap = Json.parseObject(Json.write(target));
         } else {
             dataMap = null;
         }

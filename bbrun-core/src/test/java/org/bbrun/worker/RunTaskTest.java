@@ -1,6 +1,5 @@
 package org.bbrun.worker;
 
-import com.alibaba.fastjson2.JSONObject;
 import org.bbrun.IntegrationEngine;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -74,11 +73,11 @@ class RunTaskTest {
     }
 
     /** A run of a bbrun job with {@code script}; of a task when it is null. */
-    private static JSONObject run(String script, int timeoutSeconds) {
-        JSONObject run = JSONObject.of("id", "run_abc", "job", "stock/check", "jobName", "Stock check", "trigger", "manual",
+    private static Map<String, Object> run(String script, int timeoutSeconds) {
+        Map<String, Object> run = Runs.object("id", "run_abc", "job", "stock/check", "jobName", "Stock check", "trigger", "manual",
                 "attempt", 1, "scheduledAt", 1793880900000L, "timeoutSeconds", timeoutSeconds);
         run.put("kind", script != null ? "bbrun" : "task");
-        run.put("payload", JSONObject.of("sku", "P100"));
+        run.put("payload", Runs.object("sku", "P100"));
         if (script != null) run.put("script", script);
         return run;
     }
@@ -94,11 +93,11 @@ class RunTaskTest {
                 return { "sku": response.body.id, "stock": response.body.stock, "run": context.runId, "zone": context.zone }
                 """, 60));
 
-        JSONObject done = srun.done();
+        Map<String, Object> done = srun.done();
         assertNotNull(done);
-        assertEquals("succeeded", done.getString("status"));
-        assertTrue(done.getString("summary").matches("\\d+ ms, 1 assertions passed"), done.getString("summary"));
-        assertEquals(JSONObject.of("sku", "P100", "stock", 12, "run", "run_abc", "zone", "onprem-1"), done.getJSONObject("outputs"));
+        assertEquals("succeeded", Runs.string(done, "status"));
+        assertTrue(Runs.string(done, "summary").matches("\\d+ ms, 1 assertions passed"), Runs.string(done, "summary"));
+        assertEquals(Runs.object("sku", "P100", "stock", 12, "run", "run_abc", "zone", "onprem-1"), Runs.asObject(done.get("outputs")));
         assertNull(done.get("error"));
         assertTrue(how.startsWith("succeeded"), how);
 
@@ -116,20 +115,20 @@ class RunTaskTest {
     @Test
     void aTaskFailsOnAWorkerThatRunsScriptsOnlyAndSaysWhy() {
         task.run(run(null, 60));
-        JSONObject done = srun.done();
-        assertEquals("failed", done.getString("status"));
+        Map<String, Object> done = srun.done();
+        assertEquals("failed", Runs.string(done, "status"));
         assertEquals("This worker runs bbrun scripts and the job is a task: make the job of kind bbrun, with its script",
-                done.getString("error"));
-        assertEquals(List.of("ERROR " + done.getString("error")), srun.log());
+                Runs.string(done, "error"));
+        assertEquals(List.of("ERROR " + Runs.string(done, "error")), srun.log());
     }
 
     @Test
     void aScriptFailsOnAWorkerThatDoesTasksOnlyAndSaysWhy() {
         worker(null, (payload, context, log) -> "never").run(run("return 1", 60));
-        JSONObject done = srun.done();
-        assertEquals("failed", done.getString("status"));
+        Map<String, Object> done = srun.done();
+        assertEquals("failed", Runs.string(done, "status"));
         assertEquals("This worker runs no scripts and the job is a bbrun script: give the job a pool whose workers run scripts",
-                done.getString("error"));
+                Runs.string(done, "error"));
     }
 
     @Test
@@ -140,10 +139,10 @@ class RunTaskTest {
             return Map.of("sku", payload.get("sku"), "stock", 12, "run", context.get("runId"), "pool", context.get("pool"));
         }).run(run(null, 60));
 
-        JSONObject done = srun.done();
-        assertEquals("succeeded", done.getString("status"));
-        assertEquals(JSONObject.of("sku", "P100", "stock", 12, "run", "run_abc", "pool", "private"), done.getJSONObject("outputs"));
-        assertTrue(done.getString("summary").matches("\\d+ ms"), done.getString("summary"));
+        Map<String, Object> done = srun.done();
+        assertEquals("succeeded", Runs.string(done, "status"));
+        assertEquals(Runs.object("sku", "P100", "stock", 12, "run", "run_abc", "pool", "private"), Runs.asObject(done.get("outputs")));
+        assertTrue(Runs.string(done, "summary").matches("\\d+ ms"), Runs.string(done, "summary"));
         assertEquals(List.of("INFO counting P100", "DEBUG asked the warehouse"), srun.log());
         assertTrue(how.startsWith("succeeded"), how);
     }
@@ -153,9 +152,9 @@ class RunTaskTest {
         worker(null, (payload, context, log) -> {
             throw new IllegalStateException("The warehouse is closed");
         }).run(run(null, 60));
-        JSONObject done = srun.done();
-        assertEquals("failed", done.getString("status"));
-        assertEquals("The warehouse is closed", done.getString("error"));
+        Map<String, Object> done = srun.done();
+        assertEquals("failed", Runs.string(done, "status"));
+        assertEquals("The warehouse is closed", Runs.string(done, "error"));
         assertEquals(List.of("ERROR The warehouse is closed"), srun.log());
     }
 
@@ -184,13 +183,13 @@ class RunTaskTest {
         task.run(run("""
                 return { "home": env("HOME", "nothing"), "path": env("PATH", "nothing") }
                 """, 60));
-        assertEquals(JSONObject.of("home", "nothing", "path", "nothing"), srun.done().getJSONObject("outputs"));
+        assertEquals(Runs.object("home", "nothing", "path", "nothing"), Runs.asObject(srun.done().get("outputs")));
 
         srun.calls.clear();
         task.run(run("return readText(\"" + folder.resolve("secret.txt").toString().replace("\\", "/") + "\")", 60));
-        JSONObject done = srun.done();
-        assertEquals("failed", done.getString("status"));
-        assertTrue(done.getString("error").contains("scripts read no files here"), done.getString("error"));
+        Map<String, Object> done = srun.done();
+        assertEquals("failed", Runs.string(done, "status"));
+        assertTrue(Runs.string(done, "error").contains("scripts read no files here"), Runs.string(done, "error"));
         assertFalse(srun.calls.toString().contains("the worker's own"));
     }
 
@@ -200,9 +199,9 @@ class RunTaskTest {
                 ledger.get("/accounts")
                 return response.body
                 """, 60));
-        JSONObject done = srun.done();
-        assertEquals("failed", done.getString("status"));
-        assertTrue(done.getString("error").contains("ledger"), done.getString("error"));
+        Map<String, Object> done = srun.done();
+        assertEquals("failed", Runs.string(done, "status"));
+        assertTrue(Runs.string(done, "error").contains("ledger"), Runs.string(done, "error"));
         assertNull(done.get("outputs"));
         assertTrue(srun.log().stream().anyMatch(line -> line.startsWith("ERROR") && line.contains("ledger")), srun.log().toString());
     }
@@ -210,9 +209,9 @@ class RunTaskTest {
     @Test
     void aScriptBbrunCannotReadFailsTheRun() {
         task.run(run("this is not ( bbrun", 60));
-        JSONObject done = srun.done();
-        assertEquals("failed", done.getString("status"));
-        assertFalse(done.getString("error").isBlank());
+        Map<String, Object> done = srun.done();
+        assertEquals("failed", Runs.string(done, "status"));
+        assertFalse(Runs.string(done, "error").isBlank());
         assertTrue(srun.log().stream().anyMatch(line -> line.startsWith("ERROR")));
     }
 
@@ -222,10 +221,10 @@ class RunTaskTest {
                 shopApi.get("/products/P100")
                 assert response.body.stock > 100 : "stock is too low"
                 """, 60));
-        JSONObject done = srun.done();
-        assertEquals("failed", done.getString("status"));
-        assertTrue(done.getString("error").contains("stock is too low"), done.getString("error"));
-        assertTrue(done.getString("summary").endsWith("0 assertions passed, 1 failed"), done.getString("summary"));
+        Map<String, Object> done = srun.done();
+        assertEquals("failed", Runs.string(done, "status"));
+        assertTrue(Runs.string(done, "error").contains("stock is too low"), Runs.string(done, "error"));
+        assertTrue(Runs.string(done, "summary").endsWith("0 assertions passed, 1 failed"), Runs.string(done, "summary"));
     }
 
     @Test
@@ -236,7 +235,7 @@ class RunTaskTest {
                 return "done"
                 """, 60));
         long took = System.currentTimeMillis() - started;
-        assertEquals("succeeded", srun.done().getString("status"));
+        assertEquals("succeeded", Runs.string(srun.done(), "status"));
         assertEquals("done", srun.done().get("outputs"));
 
         // The call that listens keeps the run; this srun answers it at once, so it comes back each 300 ms
@@ -274,7 +273,7 @@ class RunTaskTest {
     }
 
     private static boolean brings(FakeSrun.Call call, String message) {
-        return call.lines().stream().anyMatch(line -> message.equals(line.getString("message")));
+        return call.lines().stream().anyMatch(line -> message.equals(Runs.string(line, "message")));
     }
 
     @Test
@@ -294,7 +293,7 @@ class RunTaskTest {
         assertNull(srun.done(), "a cancelled run is not ended by its worker");
         assertEquals("stopped, srun said: 409 Run run_abc was cancelled: stop it", how);
         FakeSrun.Call listening = srun.calls.stream().filter(FakeSrun.Call::listens).findFirst().orElseThrow();
-        assertEquals(25, listening.body().getIntValue("waitSeconds"));
+        assertEquals(25, Runs.integer(listening.body(), "waitSeconds", 0));
         assertTrue(listening.lines().isEmpty(), "it sends no line");
     }
 
@@ -309,9 +308,9 @@ class RunTaskTest {
         long took = System.currentTimeMillis() - started;
 
         assertTrue(took >= 1_000 && took < 4_000, took + " ms");
-        JSONObject done = srun.done();
-        assertEquals("failed", done.getString("status"));
-        assertEquals("Ran past its timeout of 1s", done.getString("error"));
+        Map<String, Object> done = srun.done();
+        assertEquals("failed", Runs.string(done, "status"));
+        assertEquals("Ran past its timeout of 1s", Runs.string(done, "error"));
         assertNull(done.get("outputs"));
         assertTrue(srun.log().contains("ERROR Stopped: ran past its timeout of 1s"), srun.log().toString());
     }
@@ -320,9 +319,9 @@ class RunTaskTest {
     void aStoppingWorkerInterruptsTheScriptAndFailsTheRun() {
         stopNow.set(true);
         task.run(run("sleep(30000)", 60));
-        JSONObject done = srun.done();
-        assertEquals("failed", done.getString("status"));
-        assertEquals("The worker was stopped while the script ran", done.getString("error"));
+        Map<String, Object> done = srun.done();
+        assertEquals("failed", Runs.string(done, "status"));
+        assertEquals("The worker was stopped while the script ran", Runs.string(done, "error"));
     }
 
     @Test
@@ -336,20 +335,20 @@ class RunTaskTest {
                 print "two"
                 return 2
                 """, 60));
-        assertEquals("succeeded", srun.done().getString("status"));
+        assertEquals("succeeded", Runs.string(srun.done(), "status"));
         List<String> taken = srun.calls.stream().filter(FakeSrun.Call::logs).skip(2).flatMap(call -> call.lines().stream())
-                .map(line -> line.getString("message")).filter(message -> !message.startsWith("Done")).toList();
+                .map(line -> Runs.string(line, "message")).filter(message -> !message.startsWith("Done")).toList();
         assertEquals(List.of("one", "two"), taken);
         assertTrue(said.stream().anyMatch(line -> line.contains("503 srun is restarting")), said.toString());
     }
 
     /** A call of Kombi's: an operation's script, with the request and the context it sees on the node. */
-    private static JSONObject call(String script) {
-        JSONObject run = JSONObject.of("id", "run_call", "jobName", "GET /products/{sku} of shop/catalog", "trigger", "kombi",
+    private static Map<String, Object> call(String script) {
+        Map<String, Object> run = Runs.object("id", "run_call", "jobName", "GET /products/{sku} of shop/catalog", "trigger", "kombi",
                 "attempt", 1, "timeoutSeconds", 10, "kind", "bbrun", "script", script);
-        run.put("payload", JSONObject.of("method", "GET", "path", "/products/P100", "params", JSONObject.of("sku", "P100"),
-                "query", JSONObject.of(), "headers", JSONObject.of("x-trace", "t1"), "body", null));
-        run.put("context", JSONObject.of("projectId", "shop", "environment", "prd", "api", "shop/catalog", "operation", "get_product",
+        run.put("payload", Runs.object("method", "GET", "path", "/products/P100", "params", Runs.object("sku", "P100"),
+                "query", Runs.object(), "headers", Runs.object("x-trace", "t1"), "body", null));
+        run.put("context", Runs.object("projectId", "shop", "environment", "prd", "api", "shop/catalog", "operation", "get_product",
                 "caller", "storefront", "zone", "eu", "host", "kombi.dev"));
         return run;
     }
@@ -363,11 +362,11 @@ class RunTaskTest {
                 return { "name": response.body.name, "api": context.api, "caller": context.caller, "zone": context.zone,
                          "trace": request.headers["x-trace"], "worker": context.worker, "pool": context.pool, "run": context.runId }
                 """));
-        JSONObject done = srun.done();
-        assertEquals("succeeded", done.getString("status"));
-        assertEquals(JSONObject.of("name", "Travel mug", "api", "shop/catalog", "caller", "storefront", "zone", "eu", "trace", "t1",
-                "worker", "dc1-a", "pool", "private", "run", "run_call"), done.getJSONObject("outputs"));
-        assertEquals(JSONObject.of("status", 201, "headers", JSONObject.of("X-Stock", "12")), done.getJSONObject("response"));
+        Map<String, Object> done = srun.done();
+        assertEquals("succeeded", Runs.string(done, "status"));
+        assertEquals(Runs.object("name", "Travel mug", "api", "shop/catalog", "caller", "storefront", "zone", "eu", "trace", "t1",
+                "worker", "dc1-a", "pool", "private", "run", "run_call"), Runs.asObject(done.get("outputs")));
+        assertEquals(Runs.object("status", 201, "headers", Runs.object("X-Stock", "12")), Runs.asObject(done.get("response")));
     }
 
     @Test
@@ -381,16 +380,16 @@ class RunTaskTest {
         task.run(call("""
                 assert request.params.sku == "P999" : "No such product"
                 """));
-        JSONObject refused = srun.done();
-        assertEquals("failed", refused.getString("status"));
-        assertEquals("No such product", refused.getString("error"));
-        assertEquals(JSONObject.of("status", 400), refused.getJSONObject("response"));
+        Map<String, Object> refused = srun.done();
+        assertEquals("failed", Runs.string(refused, "status"));
+        assertEquals("No such product", Runs.string(refused, "error"));
+        assertEquals(Runs.object("status", 400), Runs.asObject(refused.get("response")));
 
         srun.calls.clear();
         task.run(call("warehouse.get(\"/stock\")"));
-        JSONObject failed = srun.done();
-        assertEquals("failed", failed.getString("status"));
-        assertEquals(JSONObject.of("status", 500), failed.getJSONObject("response"));
+        Map<String, Object> failed = srun.done();
+        assertEquals("failed", Runs.string(failed, "status"));
+        assertEquals(Runs.object("status", 500), Runs.asObject(failed.get("response")));
     }
 
     @Test
@@ -399,9 +398,9 @@ class RunTaskTest {
                 shopApi.get("/big")
                 return response.body
                 """));
-        JSONObject done = srun.done();
-        assertEquals("succeeded", done.getString("status"));
-        assertEquals(70_000, done.getJSONObject("outputs").getString("blob").length(), "over 64 KiB, under a call's 1 MiB");
+        Map<String, Object> done = srun.done();
+        assertEquals("succeeded", Runs.string(done, "status"));
+        assertEquals(70_000, Runs.string(Runs.asObject(done.get("outputs")), "blob").length(), "over 64 KiB, under a call's 1 MiB");
     }
 
     @Test
@@ -410,11 +409,11 @@ class RunTaskTest {
                 shopApi.get("/big")
                 return response.body
                 """, 60));
-        JSONObject done = srun.done();
-        assertEquals("succeeded", done.getString("status"));
-        JSONObject outputs = done.getJSONObject("outputs");
+        Map<String, Object> done = srun.done();
+        assertEquals("succeeded", Runs.string(done, "status"));
+        Map<String, Object> outputs = Runs.asObject(done.get("outputs"));
         assertEquals(true, outputs.get("dropped"));
-        assertTrue(outputs.getIntValue("bytes") > Runs.MAX_OUTPUT_BYTES);
+        assertTrue(Runs.integer(outputs, "bytes", 0) > Runs.MAX_OUTPUT_BYTES);
         assertTrue(srun.log().stream().anyMatch(line -> line.startsWith("WARN The run returned")), srun.log().toString());
     }
 
@@ -426,7 +425,7 @@ class RunTaskTest {
                 }
                 return 1200
                 """, 60));
-        assertEquals("succeeded", srun.done().getString("status"));
+        assertEquals("succeeded", Runs.string(srun.done(), "status"));
         assertTrue(srun.logCalls().stream().allMatch(call -> call.lines().size() <= 500));
         List<String> prints = srun.log().stream().filter(line -> line.startsWith("INFO line ")).toList();
         assertEquals(1200, prints.size());

@@ -166,7 +166,7 @@ public class RoutedMockResourceHandler implements ResourceHandler, ResourceConte
     private Object loadFile(String filePath) {
         try {
             String content = java.nio.file.Files.readString(java.nio.file.Path.of(filePath));
-            Object parsed = com.alibaba.fastjson2.JSON.parse(content);
+            Object parsed = org.bbrun.json.Json.parse(content);
             if (parsed instanceof Map<?, ?> m) {
                 return (Map<String, Object>) m;
             }

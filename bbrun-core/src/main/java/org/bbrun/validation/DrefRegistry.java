@@ -1,6 +1,6 @@
 package org.bbrun.validation;
 
-import com.alibaba.fastjson2.JSON;
+import org.bbrun.json.Json;
 import dev.dref.DrefDomain;
 import dev.dref.Formats;
 import dev.dref.DomainModel;
@@ -101,7 +101,7 @@ public class DrefRegistry {
     public void load(String json) {
         Object parsed;
         try {
-            parsed = JSON.parse(json);
+            parsed = Json.parse(json);
         } catch (Exception e) {
             throw new IllegalArgumentException("Failed to parse JSON: " + e.getMessage(), e);
         }

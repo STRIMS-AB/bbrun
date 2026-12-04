@@ -1,6 +1,6 @@
 package org.bbrun.validation;
 
-import com.alibaba.fastjson2.JSON;
+import org.bbrun.json.Json;
 import dev.dref.DomainModel;
 import dev.dref.DrefMapper;
 import dev.dref.Formats;
@@ -44,10 +44,10 @@ public class MappingEngine {
             return (Map<String, Object>) m;
         }
         if (source instanceof String s) {
-            return JSON.parseObject(s, Map.class);
+            return Json.parseObject(s);
         }
         if (source != null) {
-            return JSON.parseObject(JSON.toJSONString(source), Map.class);
+            return Json.parseObject(Json.write(source));
         }
         return new LinkedHashMap<>();
     }

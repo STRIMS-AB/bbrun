@@ -1,6 +1,6 @@
 package org.bbrun.runtime;
 
-import com.alibaba.fastjson2.JSON;
+import org.bbrun.json.Json;
 import dev.iconn.api.http.WebSocketSession;
 
 import java.time.Duration;
@@ -39,7 +39,7 @@ public final class WebSocketConnection implements AutoCloseable {
 
     /** Sends a string as it is, anything else as JSON. */
     public void send(Object value) {
-        session.send(value instanceof String s ? s : JSON.toJSONString(value));
+        session.send(value instanceof String s ? s : Json.write(value));
     }
 
     public boolean isOpen() {
@@ -63,7 +63,7 @@ public final class WebSocketConnection implements AutoCloseable {
         String t = text.trim();
         if (t.startsWith("{") || t.startsWith("[")) {
             try {
-                return JSON.parse(t);
+                return Json.parse(t);
             } catch (Exception e) {
                 return text;
             }

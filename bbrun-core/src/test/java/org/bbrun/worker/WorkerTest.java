@@ -1,10 +1,10 @@
 package org.bbrun.worker;
 
-import com.alibaba.fastjson2.JSONArray;
-import com.alibaba.fastjson2.JSONObject;
+import org.bbrun.json.Json;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -69,8 +69,8 @@ class WorkerTest {
             srun.answer(call -> {
                 if (!call.path().endsWith("/runs/next")) return FakeSrun.Answer.OK;
                 if (asked.incrementAndGet() == 1) {
-                    return new FakeSrun.Answer(200, new JSONArray(List.of(JSONObject.of("id", "run_abc", "job", "stock/count",
-                            "kind", "task", "timeoutSeconds", 60, "payload", JSONObject.of("sku", "P100")))).toJSONString());
+                    return new FakeSrun.Answer(200, Json.write(List.of(Runs.object("id", "run_abc", "job", "stock/count",
+                            "kind", "task", "timeoutSeconds", 60, "payload", Runs.object("sku", "P100")))));
                 }
                 try {
                     Thread.sleep(100);       // a real srun waits for a run; this one would be asked in a tight loop
@@ -101,12 +101,12 @@ class WorkerTest {
 
             assertFalse(running.isAlive(), "run() returns once the worker is stopped");
             assertEquals(List.of("P100 in shop/prd"), done, "the address says the project and the environment");
-            assertEquals("succeeded", srun.done().getString("status"));
-            assertEquals(JSONObject.of("sku", "P100"), srun.done().getJSONObject("outputs"));
-            JSONObject ask = srun.calls.getFirst().body();
+            assertEquals("succeeded", Runs.string(srun.done(), "status"));
+            assertEquals(Runs.object("sku", "P100"), Runs.asObject(srun.done().get("outputs")));
+            Map<String, Object> ask = srun.calls.getFirst().body();
             assertEquals("/shop/prd/api/runs/next", srun.calls.getFirst().path());
             assertEquals(KEY, srun.calls.getFirst().key());
-            assertEquals(JSONObject.of("worker", "dc1-a", "pool", "dc1", "zone", "eu-west-1", "version", "bbrun/test",
+            assertEquals(Runs.object("worker", "dc1-a", "pool", "dc1", "zone", "eu-west-1", "version", "bbrun/test",
                     "waitSeconds", 20), ask);
             assertTrue(said.contains("run_abc of stock/count: started"), said.toString());
             assertTrue(said.stream().noneMatch(line -> line.contains(KEY)));

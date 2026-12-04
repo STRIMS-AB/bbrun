@@ -19,57 +19,6 @@
       "type": "char[]"
     },
     {
-      "type": "com.alibaba.fastjson.JSONArray"
-    },
-    {
-      "type": "com.alibaba.fastjson.JSONObject"
-    },
-    {
-      "type": "com.alibaba.fastjson2.JSONFactory$CacheItem"
-    },
-    {
-      "type": "com.alibaba.fastjson2.JSONObject"
-    },
-    {
-      "type": "com.alibaba.fastjson2.util.TypeUtils$Cache"
-    },
-    {
-      "type": "com.alibaba.fastjson2.writer.FieldWriter"
-    },
-    {
-      "type": "com.alibaba.fastjson2.writer.FieldWriterObject"
-    },
-    {
-      "type": "com.alibaba.fastjson2.writer.OWG_1_13_ExecutionResult",
-      "methods": [
-        {
-          "name": "<init>",
-          "parameterTypes": [
-            "java.lang.Class",
-            "java.lang.String",
-            "java.lang.String",
-            "long",
-            "java.util.List"
-          ]
-        }
-      ]
-    },
-    {
-      "type": "com.alibaba.fastjson2.writer.OWG_2_4_StepResult",
-      "methods": [
-        {
-          "name": "<init>",
-          "parameterTypes": [
-            "java.lang.Class",
-            "java.lang.String",
-            "java.lang.String",
-            "long",
-            "java.util.List"
-          ]
-        }
-      ]
-    },
-    {
       "type": "com.fasterxml.jackson.databind.ext.Java7SupportImpl",
       "methods": [
         {
@@ -1765,9 +1714,6 @@
     },
     {
       "glob": "com/microsoft/sqlserver/jdbc/SQLServerResource_en_US.properties"
-    },
-    {
-      "glob": "fastjson2.properties"
     },
     {
       "glob": "org/h2/util/data.zip"

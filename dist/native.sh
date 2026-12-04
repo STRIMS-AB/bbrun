@@ -24,14 +24,6 @@ fi
 LIB=bbrun-cli/build/install/bbrun/lib
 mkdir -p build/native
 
-# fastjson2's own native-image settings initialise it while the image is built, which on
-# GraalVM 25 either fails the build or leaves a JSON reader that cannot read strings: they
-# are left out, so the library starts when the executable does.
-#
-# The same library reads memory through sun.misc.Unsafe, which Java 24 and later report with
-# four WARNING lines on every run: the image is built with that access allowed, so the
-# executable prints only what bbrun prints.
-#
 # Every charset is compiled in: a database answers in its own (SQL Server in Cp1252, say).
 #
 # Only what the command runs is compiled in: the ANTLR tool and its libraries, which the
@@ -50,8 +42,6 @@ done
     -H:+ReportExceptionStackTraces \
     -march=compatibility \
     -H:+AddAllCharsets \
-    -J--sun-misc-unsafe-memory-access=allow \
-    --exclude-config '.*fastjson2.*' 'META-INF/native-image/.*' \
     org.bbrun.cli.Main
 
 # bbrun's own jars beside it: a project that adds libraries runs on Java with them

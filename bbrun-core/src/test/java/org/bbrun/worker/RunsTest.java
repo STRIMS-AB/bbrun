@@ -1,7 +1,6 @@
 package org.bbrun.worker;
 
-import com.alibaba.fastjson2.JSON;
-import com.alibaba.fastjson2.JSONObject;
+import org.bbrun.json.Json;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
@@ -20,13 +19,13 @@ class RunsTest {
 
     @Test
     void thePayloadIsTheRunsOwnAndEmptyWithoutOne() {
-        assertEquals(Map.of("sku", "P100"), Runs.payload(JSON.parseObject("{\"id\": \"run_1\", \"payload\": {\"sku\": \"P100\"}}")));
-        assertTrue(Runs.payload(JSON.parseObject("{\"id\": \"run_1\"}")).isEmpty());
+        assertEquals(Map.of("sku", "P100"), Runs.payload(Json.parseObject("{\"id\": \"run_1\", \"payload\": {\"sku\": \"P100\"}}")));
+        assertTrue(Runs.payload(Json.parseObject("{\"id\": \"run_1\"}")).isEmpty());
     }
 
     @Test
     void theContextComesFromTheRunAndTheWorker() {
-        Map<String, Object> context = Runs.context(JSON.parseObject("""
+        Map<String, Object> context = Runs.context(Json.parseObject("""
                 {"id": "run_70921773447b", "job": "stock/sync", "jobName": "Stock sync", "trigger": "schedule", "attempt": 2,
                  "zone": "onprem-1", "scheduledAt": 1793880900000, "payload": {"runId": "forged"}}"""), WHERE);
         assertEquals("run_70921773447b", context.get("runId"));
@@ -44,7 +43,7 @@ class RunsTest {
 
     @Test
     void aRunOfAnyZoneIsToldTheWorkersZone() {
-        assertEquals("onprem-1", Runs.context(JSON.parseObject("{\"id\": \"run_1\"}"), WHERE).get("zone"));
+        assertEquals("onprem-1", Runs.context(Json.parseObject("{\"id\": \"run_1\"}"), WHERE).get("zone"));
     }
 
     @Test
@@ -61,13 +60,13 @@ class RunsTest {
     void theLimitIs64KiBOfCompactJson() {
         // {"blob":"…"} is 11 bytes around the text
         Map<String, Object> exactly = Map.of("blob", "x".repeat(Runs.MAX_OUTPUT_BYTES - 11));
-        assertEquals(Runs.MAX_OUTPUT_BYTES, JSON.toJSONString(exactly).getBytes(StandardCharsets.UTF_8).length);
+        assertEquals(Runs.MAX_OUTPUT_BYTES, Json.write(exactly).getBytes(StandardCharsets.UTF_8).length);
         assertNull(Runs.outputs(exactly).dropped());
 
         Map<String, Object> oneMore = Map.of("blob", "x".repeat(Runs.MAX_OUTPUT_BYTES - 10));
         Runs.Outputs outputs = Runs.outputs(oneMore);
         assertEquals("The run returned 65537 bytes as JSON; a run keeps at most 65536 (64 KiB)", outputs.dropped());
-        JSONObject note = (JSONObject) outputs.value();
+        Map<?, ?> note = (Map<?, ?>) outputs.value();
         assertEquals(true, note.get("dropped"));
         assertEquals(65537, note.get("bytes"));
         assertEquals(outputs.dropped(), note.get("reason"));

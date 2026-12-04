@@ -3,6 +3,7 @@ package org.bbrun.cli;
 import org.bbrun.BBRun;
 import org.bbrun.config.*;
 import org.bbrun.interpreter.ExecutionResult;
+import org.bbrun.json.Json;
 import org.bbrun.load.LoadTestConfig;
 import org.bbrun.load.LoadTestReport;
 import org.bbrun.load.LoadTestRunner;
@@ -430,8 +431,7 @@ public class Main implements Callable<Integer> {
             LoadTestReport report = reportRef.get();
             reporter.printSummary(report);
             if (out != null) {
-                Files.writeString(out, com.alibaba.fastjson2.JSON.toJSONString(LoadTestReporter.reportJson(report, config),
-                        com.alibaba.fastjson2.JSONWriter.Feature.PrettyFormat) + "\n");
+                Files.writeString(out, Json.writePretty(LoadTestReporter.reportJson(report, config)) + "\n");
                 System.out.println("  Written to " + out);
             }
             return report.failed() > report.total() * 0.05 ? 1 : 0;

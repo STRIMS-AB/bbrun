@@ -1,7 +1,7 @@
 package org.bbrun.runtime;
 
-import com.alibaba.fastjson2.JSON;
 
+import org.bbrun.json.Json;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.List;
@@ -47,7 +47,7 @@ public record ResponseObject(
     public byte[] bytes() {
         if (raw != null) return raw;
         if (body == null) return new byte[0];
-        String text = body instanceof String s ? s : JSON.toJSONString(body);
+        String text = body instanceof String s ? s : Json.write(body);
         return text.getBytes(StandardCharsets.UTF_8);
     }
 }

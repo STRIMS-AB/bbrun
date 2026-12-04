@@ -51,10 +51,6 @@ final class JavaHandover {
         }
         List<String> command = new ArrayList<>();
         command.add(java);
-        if (version >= 24) {
-            // fastjson2 reads memory through sun.misc.Unsafe; allowed, so the run prints only what bbrun prints
-            command.add("--sun-misc-unsafe-memory-access=allow");
-        }
         command.add("-cp");
         command.add(lib + File.separator + "*");
         command.add("org.bbrun.cli.Main");

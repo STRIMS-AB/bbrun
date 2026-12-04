@@ -1,12 +1,12 @@
 package org.bbrun.interpreter;
 
-import com.alibaba.fastjson2.JSON;
 import org.bbrun.ast.ExpressionNode;
 import org.bbrun.ast.Expressions.*;
 import org.bbrun.ast.Node;
 import org.bbrun.ast.StatementNode;
 import org.bbrun.ast.Statements;
 import org.bbrun.ast.Statements.*;
+import org.bbrun.json.Json;
 import org.bbrun.runtime.MockResponseSink;
 import org.bbrun.runtime.ResponseObject;
 import org.bbrun.validation.DrefValidationException;
@@ -616,7 +616,7 @@ public class Interpreter {
     /**
      * True when the number carries a fractional part in its type, so mixed
      * integral/fractional math must run in {@code double}, not {@code long}.
-     * Fastjson parses JSON decimals as BigDecimal (not Double), so this is
+     * JSON decimals are read as BigDecimal (not Double), so this is
      * broader than an {@code instanceof Double} check.
      */
     private static boolean isFloatingPoint(Number n) {
@@ -1265,8 +1265,8 @@ public class Interpreter {
             shown.put("headers", r.headers());
             shown.put("body", r.body() instanceof org.bbrun.runtime.WebSocketConnection w ? w.toString() : r.body());
             shown.put("time", r.time());
-            return JSON.toJSONString(shown);
+            return Json.write(shown);
         }
-        return JSON.toJSONString(o);
+        return Json.write(o);
     }
 }

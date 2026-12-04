@@ -1,11 +1,11 @@
 package org.bbrun.runtime;
 
-import com.alibaba.fastjson2.JSON;
 import org.bbrun.config.MockRoute;
 import org.bbrun.config.ResourceDefinition;
 import org.bbrun.interpreter.ExecutionContext;
 import org.bbrun.interpreter.Interpreter;
 import org.bbrun.ast.Statements.ScriptNode;
+import org.bbrun.json.Json;
 import org.bbrun.parser.ScriptParser;
 import org.bbrun.validation.DrefRegistry;
 import org.bbrun.validation.DrefValidatorBridge;
@@ -192,7 +192,7 @@ public class MockResourceHandler implements ResourceHandler, ResourceContextAwar
     private Object loadFixture(String filePath) {
         try {
             String content = Files.readString(Path.of(filePath));
-            Object parsed = JSON.parse(content);
+            Object parsed = Json.parse(content);
             if (parsed instanceof Map<?, ?> m) {
                 return (Map<String, Object>) m;
             }

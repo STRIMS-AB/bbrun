@@ -1,7 +1,6 @@
 package org.bbrun.worker;
 
-import com.alibaba.fastjson2.JSON;
-import com.alibaba.fastjson2.JSONObject;
+import org.bbrun.json.Json;
 
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
@@ -31,8 +30,43 @@ final class Runs {
         }
     }
 
+    /** A map of the names and values given in turn, in that order: {@code object("status", "failed")}. */
+    static Map<String, Object> object(Object... namesAndValues) {
+        Map<String, Object> object = new LinkedHashMap<>();
+        for (int i = 0; i < namesAndValues.length; i += 2) {
+            object.put((String) namesAndValues[i], namesAndValues[i + 1]);
+        }
+        return object;
+    }
+
+    /** The value as a JSON object; null when it is not one. */
+    @SuppressWarnings("unchecked")
+    static Map<String, Object> asObject(Object value) {
+        return value instanceof Map<?, ?> map ? (Map<String, Object>) map : null;
+    }
+
+    /** The value of {@code name} as text; null when there is none. */
+    static String string(Map<String, ?> object, String name) {
+        Object value = object.get(name);
+        return value == null ? null : String.valueOf(value);
+    }
+
+    /** The value of {@code name} as a whole number; {@code otherwise} when there is none. */
+    static int integer(Map<String, ?> object, String name, int otherwise) {
+        Object value = object.get(name);
+        if (value instanceof Number number) return number.intValue();
+        if (value instanceof String text) {
+            try {
+                return Integer.parseInt(text.trim());
+            } catch (NumberFormatException notANumber) {
+                return otherwise;
+            }
+        }
+        return otherwise;
+    }
+
     /** The run's payload: a script's {@code request}, a task's input. Empty when the run has none. */
-    static Map<String, Object> payload(JSONObject run) {
+    static Map<String, Object> payload(Map<String, Object> run) {
         Map<String, Object> payload = new LinkedHashMap<>();
         if (run.get("payload") instanceof Map<?, ?> map) {
             map.forEach((name, value) -> payload.put(String.valueOf(name), value));
@@ -44,27 +78,27 @@ final class Runs {
      * What the worker knows of the run, never what a job's author wrote: the {@code context}.
      * The names are those srun's own worker gives a bbrun job.
      */
-    static Map<String, Object> context(JSONObject run, Where where) {
+    static Map<String, Object> context(Map<String, Object> run, Where where) {
         Map<String, Object> context = new LinkedHashMap<>();
         if (isCall(run)) {
             // A call of Kombi's brings the context its script sees on the node; the worker adds where it ran
             ((Map<?, ?>) run.get("context")).forEach((name, value) -> context.put(String.valueOf(name), value));
-            context.put("runId", run.getString("id"));
+            context.put("runId", string(run, "id"));
             context.put("pool", where.pool());
             context.put("worker", where.worker());
             return context;
         }
-        context.put("runId", run.getString("id"));
-        context.put("job", run.getString("job"));
-        context.put("jobName", run.getString("jobName"));
+        context.put("runId", string(run, "id"));
+        context.put("job", string(run, "job"));
+        context.put("jobName", string(run, "jobName"));
         context.put("projectId", where.project());
         context.put("environment", where.environment());
-        context.put("zone", run.getString("zone") != null ? run.getString("zone") : where.zone());
+        context.put("zone", string(run, "zone") != null ? string(run, "zone") : where.zone());
         context.put("pool", where.pool());
         context.put("worker", where.worker());
         context.put("scheduledAt", run.get("scheduledAt"));
         context.put("attempt", run.get("attempt"));
-        context.put("trigger", run.getString("trigger"));
+        context.put("trigger", string(run, "trigger"));
         return context;
     }
 
@@ -73,7 +107,7 @@ final class Runs {
      * worker runs): it brings its own {@code context}, and Kombi answers its caller with how
      * the run ends.
      */
-    static boolean isCall(JSONObject run) {
+    static boolean isCall(Map<String, Object> run) {
         return run.get("context") instanceof Map<?, ?>;
     }
 
@@ -93,10 +127,10 @@ final class Runs {
         if (value == null) return new Outputs(null, null);
         int bytes;
         try {
-            bytes = JSON.toJSONString(value).getBytes(StandardCharsets.UTF_8).length;
+            bytes = Json.write(value).getBytes(StandardCharsets.UTF_8).length;
         } catch (RuntimeException e) {
             String why = "The value returned is not JSON: " + e.getMessage();
-            return new Outputs(JSONObject.of("dropped", true, "reason", why), why);
+            return new Outputs(object("dropped", true, "reason", why), why);
         }
         if (bytes <= max) return new Outputs(value, null);
         return tooLarge(bytes, max);
@@ -109,7 +143,7 @@ final class Runs {
     static Outputs tooLarge(int bytes, int max) {
         String why = "The run returned " + (bytes > 0 ? bytes + " bytes" : "more") + " as JSON; "
                 + (max == MAX_ANSWER_BYTES ? "a call answers at most " + max + " (1 MiB)" : "a run keeps at most " + max + " (64 KiB)");
-        JSONObject note = JSONObject.of("dropped", true, "reason", why);
+        Map<String, Object> note = object("dropped", true, "reason", why);
         if (bytes > 0) note.put("bytes", bytes);
         return new Outputs(note, why);
     }

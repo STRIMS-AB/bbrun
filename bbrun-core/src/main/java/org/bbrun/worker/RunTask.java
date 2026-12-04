@@ -1,12 +1,13 @@
 package org.bbrun.worker;
 
-import com.alibaba.fastjson2.JSONArray;
-import com.alibaba.fastjson2.JSONObject;
 import org.bbrun.IntegrationEngine;
 import org.bbrun.interpreter.ExecutionResult;
 
 import java.io.IOException;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
@@ -63,12 +64,12 @@ final class RunTask {
     }
 
     /** Runs the run to its end and tells srun. The answer says how it went, for the worker's own log. */
-    String run(JSONObject run) {
-        String id = run.getString("id");
+    String run(Map<String, Object> run) {
+        String id = Runs.string(run, "id");
         LogBuffer log = new LogBuffer();
         Report report = new Report(id, log);
 
-        Callable<JSONObject> work;
+        Callable<Map<String, Object>> work;
         try {
             work = work(run, log);
         } catch (Runs.NoWork none) {
@@ -76,8 +77,8 @@ final class RunTask {
             return end(report, ended("failed", null, null, none.getMessage()));
         }
 
-        int timeoutSeconds = Math.max(1, run.getIntValue("timeoutSeconds", 300));
-        CompletableFuture<JSONObject> result = new CompletableFuture<>();
+        int timeoutSeconds = Math.max(1, Runs.integer(run, "timeoutSeconds", 300));
+        CompletableFuture<Map<String, Object>> result = new CompletableFuture<>();
         Thread script = Thread.ofVirtual().name("run-" + id).start(() -> {
             try {
                 result.complete(work.call());
@@ -98,7 +99,7 @@ final class RunTask {
      * What the run asks of this worker, ready to run: the script of a {@code bbrun} job with
      * the run's payload as its {@code request}, or the task with that payload.
      */
-    private Callable<JSONObject> work(JSONObject run, LogBuffer log) {
+    private Callable<Map<String, Object>> work(Map<String, Object> run, LogBuffer log) {
         Map<String, Object> payload = Runs.payload(run);
         Map<String, Object> context = Runs.context(run, where);
         if (run.get("script") instanceof String script && !script.isBlank()) {
@@ -117,14 +118,14 @@ final class RunTask {
                     String why = call && outcome.reason() != null && !outcome.reason().isBlank() ? outcome.reason()
                             : outcome.errorMessage() != null && !outcome.errorMessage().isBlank() ? outcome.errorMessage()
                             : outcome.reason() != null ? outcome.reason() : "The script failed";
-                    JSONObject failed = ended("failed", summary, null, why);
+                    Map<String, Object> failed = ended("failed", summary, null, why);
                     // Kombi answers a failed assertion with 400, another error with 500
-                    if (call) failed.put("response", JSONObject.of("status", outcome.failedAssertions() > 0 ? 400 : 500));
+                    if (call) failed.put("response", Runs.object("status", outcome.failedAssertions() > 0 ? 400 : 500));
                     return failed;
                 }
-                JSONObject done = succeeded(summary, outcome.value(), log, call ? Runs.MAX_ANSWER_BYTES : Runs.MAX_OUTPUT_BYTES);
+                Map<String, Object> done = succeeded(summary, outcome.value(), log, call ? Runs.MAX_ANSWER_BYTES : Runs.MAX_OUTPUT_BYTES);
                 // What the script set with status(n) and header(name, value): the answer of a call
-                JSONObject response = new JSONObject();
+                Map<String, Object> response = new LinkedHashMap<>();
                 if (outcome.statusCode() != null) response.put("status", outcome.statusCode());
                 if (outcome.responseHeaders() != null && !outcome.responseHeaders().isEmpty()) response.put("headers", outcome.responseHeaders());
                 if (!response.isEmpty()) done.put("response", response);
@@ -142,14 +143,14 @@ final class RunTask {
         };
     }
 
-    private static JSONObject succeeded(String summary, Object value, LogBuffer log, int max) {
+    private static Map<String, Object> succeeded(String summary, Object value, LogBuffer log, int max) {
         Runs.Outputs outputs = Runs.outputs(value, max);
         if (outputs.dropped() != null) log.add("WARN", outputs.dropped());
         return ended("succeeded", summary, outputs.value(), null);
     }
 
-    private String report(JSONObject run, String id, LogBuffer log, Report report, Thread script,
-                          CompletableFuture<JSONObject> result, int timeoutSeconds) {
+    private String report(Map<String, Object> run, String id, LogBuffer log, Report report, Thread script,
+                          CompletableFuture<Map<String, Object>> result, int timeoutSeconds) {
         long started = System.nanoTime();
         String stopped = null;         // why the script was interrupted: "lost", "timeout" or "shutdown"
         long stoppedAt = 0;
@@ -205,8 +206,8 @@ final class RunTask {
         }
     }
 
-    private static JSONObject ended(String status, String summary, Object outputs, String error) {
-        JSONObject done = JSONObject.of("status", status);
+    private static Map<String, Object> ended(String status, String summary, Object outputs, String error) {
+        Map<String, Object> done = Runs.object("status", status);
         if (summary != null) done.put("summary", summary);
         if (outputs != null) done.put("outputs", outputs);
         if (error != null) done.put("error", error.length() > MAX_ERROR ? error.substring(0, MAX_ERROR) : error);
@@ -214,14 +215,14 @@ final class RunTask {
     }
 
     /** The last lines, then how the run ended. */
-    private String end(Report report, JSONObject done) {
+    private String end(Report report, Map<String, Object> done) {
         for (int attempt = 1; attempt <= 3 && report.lost == null; attempt++) {
             report.send();
             if (report.log.isEmpty() || !report.pause()) break;
         }
-        if (report.lost != null) return "ended " + done.getString("status") + ", but srun said: " + report.lost;
+        if (report.lost != null) return "ended " + Runs.string(done, "status") + ", but srun said: " + report.lost;
 
-        String status = done.getString("status");
+        String status = Runs.string(done, "status");
         for (int attempt = 1; attempt <= 4; attempt++) {
             Api.Answer answer;
             try {
@@ -233,7 +234,7 @@ final class RunTask {
             } catch (InterruptedException e) {
                 break;
             }
-            if (answer.ok()) return status + (done.getString("summary") != null ? " (" + done.getString("summary") + ")" : "");
+            if (answer.ok()) return status + (done.get("summary") instanceof String summary ? " (" + summary + ")" : "");
             if (answer.status() == 409 || answer.status() == 404) return status + ", but srun said: " + answer.message();
             if (answer.status() == 413 && done.containsKey("outputs")) {
                 done.put("outputs", Runs.tooLarge(0).value());      // srun counts otherwise than this worker did
@@ -267,13 +268,13 @@ final class RunTask {
             while (lost == null) {
                 LogBuffer.Batch batch = log.next();
                 if (batch.isEmpty() && System.nanoTime() - last < timing.keep() * 1_000_000L) return;
-                JSONArray lines = new JSONArray();
+                List<Object> lines = new ArrayList<>();
                 for (LogBuffer.Line line : batch.lines()) {
-                    lines.add(JSONObject.of("level", line.level(), "message", line.message(), "at", line.at()));
+                    lines.add(Runs.object("level", line.level(), "message", line.message(), "at", line.at()));
                 }
                 Api.Answer answer;
                 try {
-                    answer = srun.post("/runs/" + id + "/logs", JSONObject.of("lines", lines), CALL);
+                    answer = srun.post("/runs/" + id + "/logs", Runs.object("lines", lines), CALL);
                 } catch (IOException e) {
                     say.accept(id + ": srun did not take the log (" + e + "); its lines wait");
                     return;
@@ -310,7 +311,7 @@ final class RunTask {
                 long asked = System.nanoTime();
                 try {
                     Api.Answer answer = srun.post("/runs/" + id + "/logs",
-                            JSONObject.of("lines", new JSONArray(), "waitSeconds", LISTEN_SECONDS), LISTEN);
+                            Runs.object("lines", List.of(), "waitSeconds", LISTEN_SECONDS), LISTEN);
                     if (answer.status() == 409 || answer.status() == 404) {
                         if (lost == null) lost = answer.message();
                         return;

@@ -1,7 +1,6 @@
 package org.bbrun.worker;
 
-import com.alibaba.fastjson2.JSON;
-import com.alibaba.fastjson2.JSONObject;
+import org.bbrun.json.Json;
 
 import java.io.IOException;
 import java.net.ProxySelector;
@@ -10,6 +9,8 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.util.List;
+import java.util.Map;
 
 /**
  * srun, as a worker calls it: three calls ({@code /runs/next}, {@code /runs/{id}/logs},
@@ -25,20 +26,20 @@ final class Api {
         }
 
         /** The answer as a JSON list (what {@code /runs/next} answers); null for a body that is not one. */
-        com.alibaba.fastjson2.JSONArray list() {
+        List<Object> list() {
             if (body == null || body.isBlank()) return null;
             try {
-                return JSON.parseArray(body);
+                return Json.parseArray(body);
             } catch (RuntimeException notAList) {
                 return null;
             }
         }
 
         /** The answer as a JSON object; null for a body that is not one. */
-        JSONObject json() {
+        Map<String, Object> json() {
             if (body == null || body.isBlank()) return null;
             try {
-                return JSON.parseObject(body);
+                return Json.parseObject(body);
             } catch (RuntimeException notAnObject) {
                 return null;
             }
@@ -46,8 +47,8 @@ final class Api {
 
         /** The message of an error answer, else its status. */
         String message() {
-            JSONObject json = json();
-            String message = json != null ? json.getString("message") : null;
+            Map<String, Object> json = json();
+            String message = json != null ? Runs.string(json, "message") : null;
             return message != null ? status + " " + message : "HTTP " + status;
         }
     }
@@ -68,7 +69,7 @@ final class Api {
                 .timeout(timeout)
                 .header("X-API-Key", key)
                 .header("Content-Type", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofString(JSON.toJSONString(body)))
+                .POST(HttpRequest.BodyPublishers.ofString(Json.write(body)))
                 .build();
         HttpResponse<String> response = http.send(request, HttpResponse.BodyHandlers.ofString());
         return new Answer(response.statusCode(), response.body());

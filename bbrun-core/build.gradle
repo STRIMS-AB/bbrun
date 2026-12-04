@@ -25,9 +25,8 @@ dependencies {
     antlr 'org.antlr:antlr4:4.13.2'
     implementation 'org.antlr:antlr4-runtime:4.13.2'
 
-    // YAML & JSON configuration support
+    // YAML configuration support; JSON is bbrun's own (org.bbrun.json)
     implementation 'org.yaml:snakeyaml:2.2'
-    implementation 'com.alibaba.fastjson2:fastjson2:2.0.54'
 
     // iconn integration environment & resource connectors
     implementation "dev.iconn:iconn-api:${iconnVersion}"
