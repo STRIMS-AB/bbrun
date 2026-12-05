@@ -45,7 +45,7 @@ import java.util.concurrent.atomic.AtomicReference;
 public class Main implements Callable<Integer> {
 
     /** The version this build is: what `bbrun --version` says, and the tag of its release. */
-    static final String VERSION = "1.3.0";
+    static final String VERSION = "1.4.0";
 
     @Parameters(arity = "0..*", description = "Script files or folders to execute (as 'run')")
     private java.util.List<Path> defaultScripts = new java.util.ArrayList<>();
