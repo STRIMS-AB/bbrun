@@ -55,6 +55,29 @@ class WorkerTest {
     }
 
     @Test
+    void kfigsAddressIsCheckedAsSrunsIsAndIsForScripts() {
+        org.bbrun.IntegrationEngine engine = org.bbrun.IntegrationEngine.create().build();
+        Worker.Builder scripts = Worker.at("https://srun.dev/shop/prd/api").key(KEY).pool("dc1").scripts(engine);
+
+        assertEquals("https://kfig.dev/shop/prd/api", scripts.kfig(" https://kfig.dev/shop/prd/api/ ").build().kfig());
+        assertEquals("http://localhost:8443/shop/prd/api", scripts.kfig("http://localhost:8443/shop/prd/api").build().kfig());
+        assertEquals("http://127.0.0.1:8443/shop/prd/api", scripts.kfig("http://127.0.0.1:8443/shop/prd/api").build().kfig());
+        assertEquals("kfig's address must be https: the API key travels in every call",
+                refused(scripts.kfig("http://kfig.example.com/shop/prd/api")));
+        assertEquals("Not kfig's address: kfig.dev/shop/prd/api", refused(scripts.kfig("kfig.dev/shop/prd/api")));
+        assertEquals("kfig's address ends with /api, like https://kfig.dev/<project>/<environment>/api: https://kfig.dev/shop/prd",
+                refused(scripts.kfig("https://kfig.dev/shop/prd")));
+        assertEquals("kfig's address ends with /api, like https://kfig.dev/<project>/<environment>/api: https://kfig.dev/shop/prd/api?zone=eu",
+                refused(scripts.kfig("https://kfig.dev/shop/prd/api?zone=eu")));
+        assertEquals(null, scripts.kfig(null).build().kfig(), "without it the worker takes nothing from kfig");
+        assertEquals(null, scripts.kfig(" ").build().kfig());
+
+        assertEquals("kfig gives scripts their resources and this worker runs no scripts: give it scripts, or leave kfig out",
+                refused(valid().kfig("https://kfig.dev/shop/prd/api")));
+        assertFalse(scripts.kfig("https://kfig.dev/shop/prd/api").build().toString().contains(KEY));
+    }
+
+    @Test
     void theKeyIsNeverInWhatIsPrinted() {
         Worker worker = valid().zone("eu-west-1").name("dc1-a").slots(4).build();
         assertEquals("runs of pool dc1 in zone eu-west-1 at https://srun.dev/shop/prd/api, 4 at a time", worker.toString());
@@ -107,10 +130,43 @@ class WorkerTest {
             assertEquals("/shop/prd/api/runs/next", srun.calls.getFirst().path());
             assertEquals(KEY, srun.calls.getFirst().key());
             assertEquals(Runs.object("worker", "dc1-a", "pool", "dc1", "zone", "eu-west-1", "version", "bbrun/test",
-                    "waitSeconds", 20), ask);
+                    "waitSeconds", 20), ask, "its name, its pool, its zone and its version, and how long srun may hold the ask");
             assertTrue(said.contains("run_abc of stock/count: started"), said.toString());
             assertTrue(said.stream().noneMatch(line -> line.contains(KEY)));
             assertThrows(IllegalStateException.class, worker::run, "a worker runs once");
+
+            // Stopped, it said so: srun ends what it still asked for and hands it nothing more
+            List<FakeSrun.Call> left = srun.calls.stream().filter(FakeSrun.Call::leaves).toList();
+            assertEquals(List.of("/shop/prd/api/workers/dc1-a"), left.stream().map(FakeSrun.Call::path).toList());
+            assertEquals(KEY, left.getFirst().key());
+        }
+    }
+
+    @Test
+    void itStopsAllTheSameWhenSrunDoesNotKnowTheGoodbye() throws Exception {
+        try (FakeSrun srun = new FakeSrun()) {
+            srun.answer(call -> {
+                if (call.leaves()) return FakeSrun.Answer.refused(404, "No worker dc1-a");
+                try {
+                    Thread.sleep(100);
+                } catch (InterruptedException ignored) {
+                }
+                return new FakeSrun.Answer(200, "[]");
+            });
+            Worker worker = Worker.at(srun.url() + "/shop/prd/api").key(KEY).pool("dc1").name("dc1-a").slots(2).task(NOTHING).log(line -> { }).build();
+            Thread running = Thread.ofVirtual().start(() -> {
+                try {
+                    worker.run();
+                } catch (InterruptedException ignored) {
+                }
+            });
+            long until = System.currentTimeMillis() + 5_000;
+            while (srun.calls.isEmpty() && System.currentTimeMillis() < until) Thread.sleep(20);
+            worker.stop();
+            running.join(5_000);
+
+            assertFalse(running.isAlive());
+            assertEquals(1, srun.calls.stream().filter(FakeSrun.Call::leaves).count(), "said once, whatever its slots");
         }
     }
 }

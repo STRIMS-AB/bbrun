@@ -14,11 +14,11 @@ This page is the Java side.
 <dependency>
     <groupId>org.bbrun</groupId>
     <artifactId>bbrun-core</artifactId>
-    <version>1.3.0</version>
+    <version>1.4.0</version>
 </dependency>
 ```
 
-With Gradle: `implementation 'org.bbrun:bbrun-core:1.3.0'`. To use a build of your own,
+With Gradle: `implementation 'org.bbrun:bbrun-core:1.4.0'`. To use a build of your own,
 `./gradlew :bbrun-core:publishToMavenLocal` puts it in your local Maven repository.
 
 ## A script is a function

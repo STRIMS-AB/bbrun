@@ -49,6 +49,9 @@ public class ConfigLoader {
         String version = (String) root.getOrDefault("version", "1.0");
         String defaultEnv = (String) root.get("defaultEnvironment");
 
+        // queries: what a worker keeps to answer by name; the file's own, for every environment
+        Map<String, Object> fileQueries = queries(root.get("queries"), "'queries'");
+
         // Parse environments
         Map<String, EnvironmentConfig> environments = new LinkedHashMap<>();
         Map<String, Object> envsMap = (Map<String, Object>) root.get("environments");
@@ -101,7 +104,10 @@ public class ConfigLoader {
                         resources.put(rName, new ResourceDefinition(rName, type, baseUrl, headers, auth, mapping, routes, dir, seed, from, mockKind, connection));
                     }
                 }
-                environments.put(envName, new EnvironmentConfig(envName, resources));
+                // An environment's own queries, beside its resources: they add to the file's, and replace one of the same name
+                Map<String, Object> envQueries = new LinkedHashMap<>(fileQueries);
+                envQueries.putAll(queries(envData.get("queries"), "'queries' of the environment " + envName));
+                environments.put(envName, new EnvironmentConfig(envName, resources, envQueries));
             }
         }
 
@@ -134,6 +140,21 @@ public class ConfigLoader {
         }
 
         return new BBRunConfig(version, defaultEnv, environments, drefConfig, baseDir, logDir, libraries(root));
+    }
+
+    /**
+     * {@code queries}: the reads a worker keeps and answers by name, each name with what it
+     * holds, as written. The worker checks them when it starts.
+     */
+    private static Map<String, Object> queries(Object value, String where) {
+        if (value == null) return Map.of();
+        if (!(value instanceof Map<?, ?> map)) {
+            throw new ConfigurationException(where + " is a map of names and queries: "
+                    + "queries: { orders_rows: { resource: db, select: \"select count(*) as rows from orders\" } }");
+        }
+        Map<String, Object> queries = new LinkedHashMap<>();
+        map.forEach((name, query) -> queries.put(String.valueOf(name), query));
+        return queries;
     }
 
     /**

@@ -113,13 +113,57 @@ class RunTaskTest {
     }
 
     @Test
-    void aTaskFailsOnAWorkerThatRunsScriptsOnlyAndSaysWhy() {
+    void aTaskOfTheHostsOwnFailsOnAWorkerGivenNoneAndSaysWhichTasksItKnows() {
+        // The payload of a job made for a host's own Java names no task this worker knows
         task.run(run(null, 60));
         Map<String, Object> done = srun.done();
         assertEquals("failed", Runs.string(done, "status"));
-        assertEquals("This worker runs bbrun scripts and the job is a task: make the job of kind bbrun, with its script",
-                Runs.string(done, "error"));
+        assertEquals("This worker knows the tasks query and describe, and the run's payload names none: "
+                + "a task's payload names it, \"task\": \"query\" or \"task\": \"describe\"", Runs.string(done, "error"));
         assertEquals(List.of("ERROR " + Runs.string(done, "error")), srun.log());
+
+        srun.calls.clear();
+        Map<String, Object> export = run(null, 60);
+        export.put("payload", Runs.object("task", "export", "merchant", "acme"));
+        task.run(export);
+        assertEquals("This worker knows the tasks query and describe, not export", Runs.string(srun.done(), "error"));
+    }
+
+    @Test
+    void aWorkerGivenATaskOfItsOwnHandsItEveryTaskWithItsPayloadUntouched() {
+        // The names the worker's own tasks have are the host's to use: its Task gets them like any payload
+        List<Map<String, Object>> got = new CopyOnWriteArrayList<>();
+        RunTask own = worker(engine, (payload, context, log) -> {
+            got.add(payload);
+            return Runs.object("got", payload, "job", context.get("job"));
+        });
+        List<Map<String, Object>> payloads = List.of(
+                Runs.object("task", "describe"),
+                Runs.object("task", "query", "query", Runs.object("name", "orders_rows")),
+                Runs.object("task", "query", "query", Runs.object("resource", "orders/db", "select", "delete from orders",
+                        "fields", List.of(Runs.object("name", "rows", "type", "number")))),
+                Runs.object("task", "export", "merchant", "acme"),
+                Runs.object("merchant", "acme"));
+        for (Map<String, Object> payload : payloads) {
+            srun.calls.clear();
+            Map<String, Object> run = run(null, 60);
+            run.put("payload", payload);
+            own.run(run);
+            Map<String, Object> done = srun.done();
+            assertEquals("succeeded", Runs.string(done, "status"), String.valueOf(done));
+            assertEquals(Runs.object("got", payload, "job", "stock/check"), Runs.asObject(done.get("outputs")),
+                    "the host's task answered, with the payload as srun handed it");
+            assertEquals(List.of(), srun.log(), "the worker's own tasks said nothing");
+        }
+        assertEquals(payloads, got);
+
+        // And without scripts too: a task is the host's whatever the worker runs else
+        srun.calls.clear();
+        RunTask tasksOnly = worker(null, (payload, context, log) -> payload.get("task"));
+        Map<String, Object> describe = run(null, 60);
+        describe.put("payload", Runs.object("task", "describe"));
+        tasksOnly.run(describe);
+        assertEquals("describe", srun.done().get("outputs"));
     }
 
     @Test

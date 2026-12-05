@@ -167,4 +167,52 @@ public class IntegrationEngineTest {
         assertTrue(result.isSuccess(), result.errorMessage());
         assertEquals(Map.of("completed", true), result.value());
     }
+
+    @Test
+    void aRunBringsResourcesOfItsOwnThatTheNextRunDoesNotHave() {
+        IntegrationEngine engine = IntegrationEngine.create()
+                .resource(IntegrationEngine.mockResource("billingMock", "http")
+                        .route(java.util.Set.of("get"), "/v1/charges", 200, Map.of("count", 3)))
+                .service("clock", (op, args) -> Map.of("now", "2026-12-04T10:00:00Z"))
+                .build();
+        var stock = IntegrationEngine.mockResource("stockMock", "http")
+                .route(java.util.Set.of("get"), "/stock/P100", 200, Map.of("stock", 12))
+                .definition();
+        String script = """
+                billingMock.get("/v1/charges")
+                let charges = response.body.count
+                stockMock.get("/stock/P100")
+                return { "charges": charges, "stock": response.body.stock }
+                """;
+
+        ExecutionResult with = engine.execute(script, Map.of(), Map.of(), (level, message) -> { }, java.util.List.of(stock));
+        assertTrue(with.isSuccess(), with.errorMessage());
+        assertEquals(Map.of("charges", 3, "stock", 12), with.value());
+
+        ExecutionResult without = engine.execute(script, Map.of(), Map.of(), (level, message) -> { });
+        assertFalse(without.isSuccess(), "the resource was that run's only");
+        assertTrue(without.errorMessage().contains("Unknown resource 'stockMock'"), without.errorMessage());
+        ExecutionResult none = engine.execute(script, Map.of(), Map.of(), (level, message) -> { }, null);
+        assertFalse(none.isSuccess());
+
+        assertTrue(engine.hasResource("billingMock"));
+        assertTrue(engine.hasResource("clock"), "a service of the host is a name scripts reach too");
+        assertFalse(engine.hasResource("stockMock"));
+        assertFalse(engine.hasResource(null));
+    }
+
+    @Test
+    void aRunAddsResourcesAndReplacesNone() {
+        IntegrationEngine engine = IntegrationEngine.create()
+                .resource(IntegrationEngine.mockResource("billingMock", "http"))
+                .service("clock", (op, args) -> Map.of())
+                .build();
+        for (String taken : java.util.List.of("billingMock", "clock")) {
+            var again = IntegrationEngine.mockResource(taken, "http").definition();
+            var refused = assertThrows(org.bbrun.config.ConfigurationException.class,
+                    () -> engine.execute("return 1", Map.of(), Map.of(), (level, message) -> { }, java.util.List.of(again)));
+            assertEquals("Duplicate resource name: '" + taken + "': the engine has one already, and a run adds resources, it replaces none",
+                    refused.getMessage());
+        }
+    }
 }

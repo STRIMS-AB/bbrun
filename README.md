@@ -265,8 +265,13 @@ bbrun worker https://srun.dev/acme/prd/api --pool dc1 --key-file worker.key
 ```
 
 Scripts that come from srun see the resources and nothing else of the machine: no file,
-no environment variable, unless `--allow-files` and `--allow-env` open some. The same
-worker is a class for a Java service, `org.bbrun.worker.Worker`, where a job can also be
+no environment variable, unless `--allow-files` and `--allow-env` open some. With
+`--kfig <address>`, a call can also name resources declared in kfig, the suite's
+configuration service: the worker reads them there, a database read-only. A job can also
+be a task, which brings no script: a worker knows the task `query`, one read of a database
+or an HTTP service answered with numbers only, and the task `describe`, which says what the
+worker is. A worker started with `--no-scripts` answers tasks and runs no script. The same
+worker is a class for a Java service, `org.bbrun.worker.Worker`, where a task can also be
 plain Java.
 
 → [A worker](doc/worker.md)
@@ -281,7 +286,7 @@ scripts, and sends the log where the host wants it.
 <dependency>
     <groupId>org.bbrun</groupId>
     <artifactId>bbrun-core</artifactId>
-    <version>1.3.0</version>
+    <version>1.4.0</version>
 </dependency>
 ```
 
@@ -319,7 +324,7 @@ and `org.bbrun:bbrun-core` on Maven Central. One tag starts both.
    GitHub builds the executables and `bbrun-core` with them.
 3. Set the version (`version` in `build.gradle`, and the one the command reports in
    `bbrun-cli/.../Main.java`), commit, and push a tag of the same version:
-   `git tag v1.3.0 && git push origin v1.3.0`.
+   `git tag v1.4.0 && git push origin v1.4.0`.
 4. `.github/workflows/release.yml` builds the executable on each platform, runs the
    examples with it (`dist/native.sh --check`), and publishes the GitHub release with
    `bbrun-<version>-<platform>.tar.gz`, `checksums.txt` and `bbrun.rb`. It stops if the

@@ -1,6 +1,7 @@
 package org.bbrun.worker;
 
 import org.bbrun.IntegrationEngine;
+import org.bbrun.config.ResourceDefinition;
 import org.bbrun.interpreter.ExecutionResult;
 
 import java.io.IOException;
@@ -25,6 +26,17 @@ import java.util.function.Consumer;
  * up. The work is then interrupted and nothing more is said. Work that runs past the run's
  * {@code timeoutSeconds} is interrupted too. At the end the last lines go, then how it
  * ended ({@code POST /runs/{id}/done}).
+ *
+ * <p>A call may name resources by their keys in kfig ({@code resources}, beside its
+ * {@code payload} and {@code context}). They are built on the work's thread, before the
+ * script starts and within the run's time: a name the engine has already is the engine's,
+ * the others are read from kfig ({@link KfigResources}) and last for this run only.
+ *
+ * <p>A run without a script is a task. A worker given a {@link Task} hands it every one.
+ * Without one the worker knows two tasks of its own, named by the payload's {@code task}:
+ * {@code query}, one read of one resource answered with a report of numbers
+ * ({@link Queries}), and {@code describe}, which says what the worker is and which queries
+ * it keeps. A worker that runs no script answers tasks and refuses every script.
  */
 final class RunTask {
 
@@ -44,6 +56,10 @@ final class RunTask {
     private final Runs.Where where;
     private final IntegrationEngine engine;       // null: this worker runs no scripts
     private final Task task;                      // null: this worker does no tasks
+    private final KfigResources kfig;             // null: this worker takes no resource from kfig
+    private final Queries queries;                // the queries it keeps, and the answering of one
+    private final boolean noScripts;              // true: it runs no script and answers tasks only
+    private final String version;                 // what the worker says it is, for describe
     private final Timing timing;
     private final BooleanSupplier stopNow;
     private final Consumer<String> say;
@@ -54,10 +70,37 @@ final class RunTask {
      */
     RunTask(Api srun, Runs.Where where, IntegrationEngine engine, Task task, Timing timing, BooleanSupplier stopNow,
             Consumer<String> say) {
+        this(srun, where, engine, task, null, timing, stopNow, say);
+    }
+
+    /**
+     * @param kfig    where the resources a call names are read; null for a worker that takes none from kfig
+     * @param stopNow true once the worker must stop and running work with it
+     * @param say     the worker's own log, on its machine
+     */
+    RunTask(Api srun, Runs.Where where, IntegrationEngine engine, Task task, KfigResources kfig, Timing timing,
+            BooleanSupplier stopNow, Consumer<String> say) {
+        this(srun, where, engine, task, kfig, Queries.of(engine, kfig), false, "bbrun", timing, stopNow, say);
+    }
+
+    /**
+     * @param kfig      where the resources a call names are read; null for a worker that takes none from kfig
+     * @param queries   the queries the worker keeps, and what answers one
+     * @param noScripts true for a worker that runs no script: it answers tasks only
+     * @param version   what the worker says it is, as it tells srun: what describe answers
+     * @param stopNow   true once the worker must stop and running work with it
+     * @param say       the worker's own log, on its machine
+     */
+    RunTask(Api srun, Runs.Where where, IntegrationEngine engine, Task task, KfigResources kfig, Queries queries,
+            boolean noScripts, String version, Timing timing, BooleanSupplier stopNow, Consumer<String> say) {
         this.srun = srun;
         this.where = where;
         this.engine = engine;
         this.task = task;
+        this.kfig = kfig;
+        this.queries = queries;
+        this.noScripts = noScripts;
+        this.version = version;
         this.timing = timing;
         this.stopNow = stopNow;
         this.say = say;
@@ -97,22 +140,36 @@ final class RunTask {
 
     /**
      * What the run asks of this worker, ready to run: the script of a {@code bbrun} job with
-     * the run's payload as its {@code request}, or the task with that payload.
+     * the run's payload as its {@code request}, or, for a run that brings none, the task with
+     * that payload: the host's own {@link Task}, else one of the two the worker knows.
      */
     private Callable<Map<String, Object>> work(Map<String, Object> run, LogBuffer log) {
         Map<String, Object> payload = Runs.payload(run);
         Map<String, Object> context = Runs.context(run, where);
         if (run.get("script") instanceof String script && !script.isBlank()) {
+            if (noScripts) {
+                throw new Runs.NoWork("This worker runs no script (it was started with --no-scripts): it answers tasks only (queries)");
+            }
             if (engine == null) {
                 throw new Runs.NoWork("This worker runs no scripts and the job is a bbrun script: "
                         + "give the job a pool whose workers run scripts");
             }
             return () -> {
-                ExecutionResult outcome = engine.execute(script, payload, context, log::add);
+                boolean call = Runs.isCall(run);
+                List<ResourceDefinition> resources;
+                try {
+                    resources = resources(run, log);
+                } catch (Runs.NoWork none) {
+                    // The script never started: the words say which resource, and never what kfig holds of it
+                    log.add("ERROR", none.getMessage());
+                    Map<String, Object> failed = ended("failed", null, null, none.getMessage());
+                    if (call) failed.put("response", Runs.object("status", 500));
+                    return failed;
+                }
+                ExecutionResult outcome = engine.execute(script, payload, context, log::add, resources);
                 String summary = outcome.durationMs() + " ms, " + outcome.passedAssertions() + " assertions passed"
                         + (outcome.failedAssertions() > 0 ? ", " + outcome.failedAssertions() + " failed" : "")
                         + (outcome.warnings() == null || outcome.warnings().isEmpty() ? "" : ", " + outcome.warnings().size() + " warnings");
-                boolean call = Runs.isCall(run);
                 if (!outcome.isSuccess()) {
                     // A call's caller gets the script's own words (its assert's message), as on the node
                     String why = call && outcome.reason() != null && !outcome.reason().isBlank() ? outcome.reason()
@@ -132,15 +189,98 @@ final class RunTask {
                 return done;
             };
         }
-        if (task == null) {
-            throw new Runs.NoWork("This worker runs bbrun scripts and the job is a task: "
-                    + "make the job of kind bbrun, with its script");
+        if (task != null) {
+            return () -> {
+                long started = System.nanoTime();
+                Object value = task.run(payload, context, log::add);
+                return succeeded((System.nanoTime() - started) / 1_000_000 + " ms", value, log, Runs.MAX_OUTPUT_BYTES);
+            };
         }
+        return own(run, payload, log);
+    }
+
+    /**
+     * A task of the worker's own, the one the payload's {@code task} names: {@code query} or
+     * {@code describe}.
+     *
+     * @throws Runs.NoWork when the payload names none, or one the worker does not know: the message is the run's error
+     */
+    private Callable<Map<String, Object>> own(Map<String, Object> run, Map<String, Object> payload, LogBuffer log) {
+        Object named = payload.get("task");
+        if (named == null) {
+            throw new Runs.NoWork("This worker knows the tasks query and describe, and the run's payload names none: "
+                    + "a task's payload names it, \"task\": \"query\" or \"task\": \"describe\"");
+        }
+        if ("query".equals(named)) return query(run, payload, log);
+        if ("describe".equals(named)) return this::describe;
+        // a plain name as it is, anything else as its JSON; a long one cut
+        String name = named instanceof String text && text.matches("[A-Za-z0-9_.-]+") ? text : Query.shown(named);
+        throw new Runs.NoWork("This worker knows the tasks query and describe, not " + (name.length() > 40 ? name.substring(0, 40) + "…" : name));
+    }
+
+    /**
+     * The task {@code describe}: what the worker is. Its version, whether it reads kfig, and
+     * the queries it keeps in its own configuration, each by its name and what it reads, in
+     * the order of their names. Never a statement, a path, a resource's name or a field.
+     */
+    private Map<String, Object> describe() {
+        long started = System.nanoTime();
+        List<Object> kept = queries.held();
+        Map<String, Object> described = Runs.object("version", version, "kfig", queries.readsKfig(), "queries", kept);
+        return ended("succeeded", (System.nanoTime() - started) / 1_000_000 + " ms, " + (kept.size() == 1 ? "1 query" : kept.size() + " queries"),
+                described, null);
+    }
+
+    /**
+     * The task {@code query}: the read of the payload's {@code query}, within the run's
+     * {@code timeoutSeconds}, and its answer. The run ends {@code succeeded} with the report as
+     * its outputs, a list of fields each with its name, its type and its value, or
+     * {@code failed} with one sentence.
+     *
+     * @throws Runs.NoWork when the worker has no such query to answer: the message is the run's error
+     */
+    private Callable<Map<String, Object>> query(Map<String, Object> run, Map<String, Object> payload, LogBuffer log) {
+        Query query = queries.asked(payload);
+        int timeoutSeconds = Math.max(1, Runs.integer(run, "timeoutSeconds", 300));
         return () -> {
             long started = System.nanoTime();
-            Object value = task.run(payload, context, log::add);
-            return succeeded((System.nanoTime() - started) / 1_000_000 + " ms", value, log, Runs.MAX_OUTPUT_BYTES);
+            try {
+                Queries.Answer answer = queries.answer(query, timeoutSeconds, log, say);
+                log.add("INFO", "query: " + answer.said());
+                return ended("succeeded", (System.nanoTime() - started) / 1_000_000 + " ms, " + answer.said(), answer.outputs(), null);
+            } catch (Runs.NoWork none) {
+                log.add("ERROR", none.getMessage());
+                return ended("failed", null, null, none.getMessage());
+            }
         };
+    }
+
+    /**
+     * The resources a call names that the engine does not have, built from kfig for this run.
+     * A name the engine has (a resource of {@code bbrun.yaml}, a service of the host) is the
+     * machine's own: kfig is not asked for it. The run's log says which is which, and of a
+     * resource of kfig its key and its kind, never where it is.
+     *
+     * @throws Runs.NoWork when a resource cannot be given: the message is the run's error
+     */
+    private List<ResourceDefinition> resources(Map<String, Object> run, LogBuffer log) throws InterruptedException {
+        List<ResourceDefinition> built = new ArrayList<>();
+        for (Map.Entry<String, String> named : Runs.resources(run).entrySet()) {
+            String name = named.getKey();
+            String key = named.getValue();
+            if (engine.hasResource(name)) {
+                log.add("DEBUG", name + ": this worker's own; kfig is not asked for " + key);
+                continue;
+            }
+            if (kfig == null) {
+                throw new Runs.NoWork("The run names " + name + " as " + key + " in kfig and this worker takes nothing from kfig: "
+                        + "start it with --kfig <kfig's API address>, or declare " + name + " in bbrun.yaml");
+            }
+            ResourceDefinition resource = kfig.resource(name, key);
+            log.add("DEBUG", name + ": " + key + " of kfig, " + KfigResources.kind(resource));
+            built.add(resource);
+        }
+        return built;
     }
 
     private static Map<String, Object> succeeded(String summary, Object value, LogBuffer log, int max) {

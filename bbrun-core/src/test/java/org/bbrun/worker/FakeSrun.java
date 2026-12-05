@@ -11,11 +11,16 @@ import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Function;
 
-/** srun's three worker calls, on this machine, answering what a test tells it to. */
+/** srun's worker calls, on this machine, answering what a test tells it to. */
 final class FakeSrun implements AutoCloseable {
 
     /** A call a worker made. */
-    record Call(String path, String key, Map<String, Object> body, long at) {
+    record Call(String path, String key, Map<String, Object> body, long at, String method) {
+        /** The call a worker that stops says so with. */
+        boolean leaves() {
+            return "DELETE".equals(method);
+        }
+
         /** A log call that brings lines or keeps the run; not the one that only listens. */
         boolean logs() {
             return path.endsWith("/logs") && !listens();
@@ -54,7 +59,7 @@ final class FakeSrun implements AutoCloseable {
         server.createContext("/", exchange -> {
             String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
             Call call = new Call(exchange.getRequestURI().getPath(), exchange.getRequestHeaders().getFirst("X-API-Key"),
-                    Json.parseObject(body), System.currentTimeMillis());
+                    body.isBlank() ? Map.of() : Json.parseObject(body), System.currentTimeMillis(), exchange.getRequestMethod());
             calls.add(call);
             Answer answer = answers.apply(call);
             byte[] bytes = answer.body().getBytes(StandardCharsets.UTF_8);

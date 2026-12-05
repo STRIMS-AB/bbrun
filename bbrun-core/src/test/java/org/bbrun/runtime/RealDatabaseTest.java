@@ -219,6 +219,46 @@ class RealDatabaseTest {
     }
 
     @Test
+    void aReadOnlyDatabaseRefusesAChangeAndARunKeepsNothingOfWhatAStatementWroteAllTheSame() throws Exception {
+        IntegrationEngine engine = IntegrationEngine.fromConfig(config()).build();
+        // The orders database again, as a resource of one run that scripts only read
+        var orders = engine.getConfig().getEnvironment(null).getResource("ordersDb");
+        var archive = new org.bbrun.config.ResourceDefinition("archiveDb", "sql", null, null, null, null, null,
+                null, null, null, null, orders.connection()).asReadOnly();
+        assertTrue(archive.readOnly());
+        assertFalse(orders.readOnly());
+
+        ExecutionResult refused = engine.execute("""
+                archiveDb.execute("insert into orders (id, customer, total) values ('ord_9', 'eva', 5)")
+                """, Map.of(), Map.of(), org.bbrun.interpreter.ScriptOutput.NONE, List.of(archive));
+        assertFalse(refused.isSuccess());
+        assertTrue(refused.errorMessage().contains("sql resource 'archiveDb' is read-only: this statement (INSERT) changes rows"),
+                refused.errorMessage());
+        ExecutionResult asAQuery = engine.execute("""
+                archiveDb.query("update orders set note = 'x' returning id")
+                """, Map.of(), Map.of(), org.bbrun.interpreter.ScriptOutput.NONE, List.of(archive));
+        assertTrue(asAQuery.errorMessage().contains("is read-only: this statement (UPDATE) changes rows"), asAQuery.errorMessage());
+
+        // H2 takes read-only as a hint, and this select writes: the run rolls it back, and commits the other database
+        ExecutionResult result = engine.execute("""
+                stockDb.execute("insert into reservations values ('P100', 2)")
+                archiveDb.query("select id from final table (insert into orders (id, customer, total) values ('ord_9', 'eva', 5))")
+                let seen = archiveDb.query("select count(*) as n from orders")
+                return seen[0].n
+                """, Map.of(), Map.of(), org.bbrun.interpreter.ScriptOutput.NONE, List.of(archive));
+        assertTrue(result.isSuccess(), result.errorMessage());
+        assertEquals(1, ((Number) result.value()).intValue(), "the run reads what it wrote");
+        assertEquals(0, count(ordersPort, "orders", "orders"), "and nothing of it is kept");
+        assertEquals(1, count(stockPort, "stock", "reservations"));
+
+        // The same database by its own name is written as before
+        ExecutionResult own = engine.execute(PLACE_ORDER, Map.of("id", "ord_1"), Map.of(),
+                org.bbrun.interpreter.ScriptOutput.NONE, List.of(archive));
+        assertTrue(own.isSuccess(), own.errorMessage());
+        assertEquals(1, count(ordersPort, "orders", "orders"));
+    }
+
+    @Test
     void aRealDatabaseIsNeverSeededAndAlwaysNamesItsEngine() {
         ConfigurationException seeded = assertThrows(ConfigurationException.class, () -> ConfigLoader.parse("""
                 environments:

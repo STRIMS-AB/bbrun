@@ -245,7 +245,8 @@ public class ResourceContext implements AutoCloseable {
      * Ends the run's transactions: commits each database, in the order the run first used them,
      * when the run succeeded; rolls them all back when it failed. The commits are not one
      * atomic step: when one fails, the databases after it are rolled back, those before it stay
-     * committed, and the result is a failure that names both.
+     * committed, and the result is a failure that names both. A read-only database
+     * ({@link ResourceDefinition#asReadOnly()}) is rolled back in every case.
      */
     public org.bbrun.interpreter.ExecutionResult finishTransactions(org.bbrun.interpreter.ExecutionResult result) {
         if (transactions.isEmpty()) return result;
@@ -257,6 +258,11 @@ public class ResourceContext implements AutoCloseable {
             List<String> committed = new ArrayList<>();
             for (int i = 0; i < transactions.size(); i++) {
                 IconnResourceHandler database = transactions.get(i);
+                if (database.readOnly()) {
+                    // Only read: whatever a statement did there all the same is not kept
+                    database.rollbackAndRelease();
+                    continue;
+                }
                 try {
                     database.commit();
                     database.release();

@@ -6,7 +6,9 @@ import java.util.Map;
 
 /**
  * What a {@link Worker} does for a run of a job of kind {@code task}: work written in Java,
- * where a {@code bbrun} job brings a script.
+ * where a {@code bbrun} job brings a script. A worker given a task gets every run that
+ * brings no script; a worker given none answers the two tasks it knows itself, {@code query}
+ * and {@code describe}.
  *
  * <pre>{@code
  * Worker.at(address).key(key).pool("dc1")

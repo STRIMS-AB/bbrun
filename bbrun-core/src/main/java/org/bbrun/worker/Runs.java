@@ -5,6 +5,8 @@ import org.bbrun.json.Json;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * What a run gives its work and what the work gives back: the payload, the {@code context}
@@ -14,8 +16,17 @@ final class Runs {
 
     /** srun keeps at most 64 KiB of outputs for a run, as compact JSON. */
     static final int MAX_OUTPUT_BYTES = 64 * 1024;
-    /** What a call of Kombi's answers: at most 1 MiB, as compact JSON. */
+    /** What a call answers (Kombi's, or one of srun's {@code POST /calls}): at most 1 MiB, as compact JSON. */
     static final int MAX_ANSWER_BYTES = 1024 * 1024;
+    /** A call names at most this many resources. */
+    static final int MAX_RESOURCES = 8;
+
+    /** A resource's name, as a script writes it. */
+    private static final Pattern NAME = Pattern.compile("[A-Za-z][A-Za-z0-9_]{0,39}");
+    /** A key of kfig in its scope, {@code orders/db}: nothing an address would read otherwise. */
+    static final Pattern KEY = Pattern.compile("[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9_][A-Za-z0-9_.-]{0,199}");
+    /** What every script has already: a resource of that name would never be reached. */
+    private static final Set<String> SCRIPTS_OWN = Set.of("request", "context", "response");
 
     private Runs() {
     }
@@ -23,7 +34,10 @@ final class Runs {
     /** Where a worker works: what its address and its settings say, for the context of its runs. */
     record Where(String project, String environment, String pool, String zone, String worker) {}
 
-    /** A run this worker has nothing to run for. */
+    /**
+     * A run this worker cannot run: it has nothing to run it with, or cannot give it a
+     * resource it names. The message is the run's error.
+     */
     static final class NoWork extends RuntimeException {
         NoWork(String message) {
             super(message);
@@ -103,12 +117,59 @@ final class Runs {
     }
 
     /**
-     * True for a run that is a call of Kombi's (an operation or a consumer whose script this
-     * worker runs): it brings its own {@code context}, and Kombi answers its caller with how
-     * the run ends.
+     * True for a run that is a call: someone waits for its answer. Kombi's (an operation or a
+     * consumer whose script this worker runs, {@code trigger} {@code kombi}) and srun's own
+     * ({@code POST /calls}, {@code trigger} {@code call}) are told the same way: a call brings
+     * its own {@code context}, and its caller is answered with how the run ends.
      */
     static boolean isCall(Map<String, Object> run) {
         return run.get("context") instanceof Map<?, ?>;
+    }
+
+    /**
+     * The resources a call names beyond the worker's own: each name its script uses with its
+     * key in kfig ({@code {"db": "orders/db"}}), in the run's order. Empty for a call that
+     * names none, and for a job's run whatever it holds: a job's payload is its author's own
+     * data, and only a call names resources.
+     *
+     * @throws NoWork for resources that are not written so, saying which
+     */
+    static Map<String, String> resources(Map<String, Object> run) {
+        if (!isCall(run) || run.get("resources") == null) return Map.of();
+        if (!(run.get("resources") instanceof Map<?, ?> named)) {
+            throw new NoWork("The run's resources are not an object of names and keys of kfig, like {\"db\": \"orders/db\"}");
+        }
+        if (named.size() > MAX_RESOURCES) {
+            throw new NoWork("The run names " + named.size() + " resources: a run names at most " + MAX_RESOURCES);
+        }
+        Map<String, String> resources = new LinkedHashMap<>();
+        named.forEach((given, value) -> {
+            String name = String.valueOf(given);
+            if (!NAME.matcher(name).matches()) {
+                throw new NoWork("The run names a resource " + shown(name)
+                        + ": a name is 1 to 40 letters, digits and _, starting with a letter");
+            }
+            if (SCRIPTS_OWN.contains(name)) {
+                throw new NoWork("The run names a resource " + name + ": every script has its own " + name + " already");
+            }
+            if (!(value instanceof String key) || !KEY.matcher(key).matches()) {
+                throw new NoWork("The run names " + name + " as " + shown(value)
+                        + ": a key of kfig is written <scope>/<key>, like orders/db");
+            }
+            resources.put(name, key);
+        });
+        return resources;
+    }
+
+    /** A value as the run wrote it, for a message: its JSON, cut short. */
+    private static String shown(Object value) {
+        String text;
+        try {
+            text = Json.write(value);
+        } catch (RuntimeException notJson) {
+            text = String.valueOf(value);
+        }
+        return text.length() > 60 ? text.substring(0, 60) + "…" : text;
     }
 
     /** What the work returned as the run's outputs, or why it cannot be. */

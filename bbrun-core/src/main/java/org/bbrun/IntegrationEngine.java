@@ -24,6 +24,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -235,11 +236,42 @@ public final class IntegrationEngine {
         return run(script, null, request, context, output);
     }
 
+    /**
+     * As {@link #execute(String, Map, Map, ScriptOutput)}, with resources of this run only,
+     * beside those of the engine's configuration: the script reaches each by its name, and
+     * the next run does not have them. For a host that learns what a run needs when the run
+     * comes (a worker handed a call that names its resources). A database among them takes
+     * part in the run's transactions like any other; one that is
+     * {@linkplain ResourceDefinition#asReadOnly() read-only} is rolled back at the end.
+     *
+     * @param resources the resources of this run; none for null or an empty collection
+     * @throws ConfigurationException when one has the name of a resource or a service the
+     *                                engine already has ({@link #hasResource} tells)
+     */
+    public ExecutionResult execute(String script, Map<String, Object> request, Map<String, Object> context,
+                                   ScriptOutput output, Collection<ResourceDefinition> resources) {
+        return run(script, null, request, context, output, resources);
+    }
+
+    /**
+     * True when scripts of this engine reach something by this name: a resource of its
+     * configuration, or a service of the host.
+     */
+    public boolean hasResource(String name) {
+        return name != null && (config.getEnvironment(null).hasResource(name) || services.containsKey(name));
+    }
+
     private ExecutionResult run(String script, String scriptName, Map<String, Object> request,
                                 Map<String, Object> invocationContext, ScriptOutput output) {
+        return run(script, scriptName, request, invocationContext, output, null);
+    }
+
+    private ExecutionResult run(String script, String scriptName, Map<String, Object> request,
+                                Map<String, Object> invocationContext, ScriptOutput output,
+                                Collection<ResourceDefinition> runResources) {
         ScriptNode scriptNode = ScriptParser.parse(script);
         DrefValidatorBridge bridge = new DrefValidatorBridge(drefRegistry);
-        try (ResourceContext resCtx = new ResourceContext(config.getEnvironment(null), config.baseDir())) {
+        try (ResourceContext resCtx = new ResourceContext(environmentWith(runResources), config.baseDir())) {
             services.forEach(resCtx::registerService);
             resCtx.setHost(host);
             // An operation is one unit of work: what it writes to each database is committed
@@ -252,6 +284,21 @@ public final class IntegrationEngine {
             ctx.setVariable("context", new LinkedHashMap<>(invocationContext));
             return resCtx.finishTransactions(new Interpreter(ctx).execute(scriptNode));
         }
+    }
+
+    /** The engine's environment, with the resources of one run added to it. */
+    private EnvironmentConfig environmentWith(Collection<ResourceDefinition> runResources) {
+        EnvironmentConfig environment = config.getEnvironment(null);
+        if (runResources == null || runResources.isEmpty()) return environment;
+        Map<String, ResourceDefinition> all = new LinkedHashMap<>(environment.resources());
+        for (ResourceDefinition resource : runResources) {
+            if (all.containsKey(resource.name()) || services.containsKey(resource.name())) {
+                throw new ConfigurationException("Duplicate resource name: '" + resource.name()
+                        + "': the engine has one already, and a run adds resources, it replaces none");
+            }
+            all.put(resource.name(), resource);
+        }
+        return new EnvironmentConfig(environment.name(), all, environment.queries());
     }
 
     /** @return the engine's as-run configuration (useful for introspection/tests) */
@@ -412,7 +459,7 @@ public final class IntegrationEngine {
             Map<String, ResourceDefinition> merged = new LinkedHashMap<>(importedEnv.resources());
             resources.forEach((name, override) ->
                     merged.put(name, withInheritedBinding(merged.get(name), override)));
-            EnvironmentConfig env = new EnvironmentConfig(importedEnv.name(), merged);
+            EnvironmentConfig env = new EnvironmentConfig(importedEnv.name(), merged, importedEnv.queries());
             return new BBRunConfig(imported.version(), env.name(), Map.of(env.name(), env),
                     imported.dref(), imported.basePath());
         }
@@ -430,7 +477,8 @@ public final class IntegrationEngine {
             }
             return new ResourceDefinition(override.name(), override.type(), override.baseUrl(),
                     override.headers(), override.auth(), fromConfig.mapping(), override.routes(),
-                    override.dir(), override.seed(), override.from(), override.mock(), override.connection());
+                    override.dir(), override.seed(), override.from(), override.mock(), override.connection(),
+                    override.readOnly());
         }
     }
 }

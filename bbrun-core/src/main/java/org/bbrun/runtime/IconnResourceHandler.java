@@ -199,6 +199,8 @@ public class IconnResourceHandler implements ResourceHandler, ResourceContextAwa
         String firstWord = sql.trim().split("\\s+")[0].toUpperCase(Locale.ROOT);
         boolean answersRows = ANSWERS_ROWS.contains(firstWord);
         boolean returning = RETURNING.matcher(sql).find();
+        // A read-only database is told nothing that changes it: said here, the same for every engine
+        if (definition.readOnly()) refuseAChange(op, firstWord);
         if ("query".equals(op) && CHANGES_ROWS.contains(firstWord) && !returning) {
             throw new RuntimeException("sql resource: 'query' answers rows, and this statement (" + firstWord
                     + ") changes them: use execute");
@@ -213,6 +215,7 @@ public class IconnResourceHandler implements ResourceHandler, ResourceContextAwa
         try {
             runs = runConnection(db);
             Connection conn = runs != null ? runs : (own = db.connection());
+            if (own != null && definition.readOnly()) own.setReadOnly(true);
             try (PreparedStatement stmt = conn.prepareStatement(sql)) {
                 for (int i = 0; i < parameters.size(); i++) {
                     bind(stmt, i + 1, parameters.get(i));
@@ -245,8 +248,71 @@ public class IconnResourceHandler implements ResourceHandler, ResourceContextAwa
             throw new RuntimeException("sql resource error on " + definition.name() + ": " + msg + why, e);
         } finally {
             if (own != null) {
+                if (definition.readOnly()) {
+                    try { own.setReadOnly(false); } catch (SQLException ignored) { }
+                }
                 try { own.close(); } catch (SQLException ignored) { }
             }
+        }
+    }
+
+    /** What a database that is only read is not told: a statement that changes rows, and any {@code execute} that answers none. */
+    private void refuseAChange(String op, String firstWord) {
+        if (CHANGES_ROWS.contains(firstWord)) {
+            throw new RuntimeException("sql resource '" + definition.name() + "' is read-only: this statement (" + firstWord
+                    + ") changes rows, and this database is only read");
+        }
+        if ("execute".equals(op) && !ANSWERS_ROWS.contains(firstWord)) {
+            throw new RuntimeException("sql resource '" + definition.name()
+                    + "' is read-only: 'execute' changes rows, and this database is only read");
+        }
+    }
+
+    /** What reads the rows a statement answered: {@link #read}. */
+    @FunctionalInterface
+    public interface Rows<T> {
+        T read(ResultSet rows) throws SQLException;
+    }
+
+    /**
+     * Runs one statement that only reads and hands its rows to {@code reader} as the database
+     * answers them, values in their JDBC types: for a host that takes the values itself, where
+     * {@code query} gives a script rows of text and numbers. Whatever the resource is declared
+     * as, the database is only read here, in the three ways of a
+     * {@linkplain ResourceDefinition#asReadOnly() read-only} one: a statement that changes rows
+     * is refused before it runs, the connection is read-only (JDBC's {@code setReadOnly}), and
+     * what the statement did all the same is rolled back, however the read ends. The connection
+     * is this read's own, never a run's.
+     *
+     * @param timeoutSeconds how long the statement may run (JDBC's query timeout); 0 for no limit
+     * @param maxRows        the most rows the database sends; 0 for all
+     * @throws SQLException what the database or its driver said
+     */
+    public <T> T read(String sql, int timeoutSeconds, int maxRows, Rows<T> reader) throws SQLException {
+        if (!(resource instanceof DatabaseResource db)) {
+            throw new RuntimeException("Resource '" + definition.name() + "' is not a database: only a database is read with a statement");
+        }
+        if (sql == null || sql.isBlank()) throw new RuntimeException("sql resource: a read expects a SQL string");
+        refuseAChange("query", sql.trim().split("\\s+")[0].toUpperCase(Locale.ROOT));
+        Connection conn = db.connection();
+        try {
+            // Read-only is said before the transaction starts, as for a run's connection
+            conn.setReadOnly(true);
+            conn.setAutoCommit(false);
+            try (PreparedStatement stmt = conn.prepareStatement(sql)) {
+                if (timeoutSeconds > 0) stmt.setQueryTimeout(timeoutSeconds);
+                if (maxRows > 0) stmt.setMaxRows(maxRows);
+                try (ResultSet rows = stmt.executeQuery()) {
+                    return reader.read(rows);
+                }
+            } finally {
+                try { conn.rollback(); } catch (SQLException ignored) { }
+            }
+        } finally {
+            // the pool's next borrower commits and writes again
+            try { conn.setAutoCommit(true); } catch (SQLException ignored) { }
+            try { conn.setReadOnly(false); } catch (SQLException ignored) { }
+            try { conn.close(); } catch (SQLException ignored) { }
         }
     }
 
@@ -323,11 +389,24 @@ public class IconnResourceHandler implements ResourceHandler, ResourceContextAwa
         if (context == null || !context.keepsOneTransactionPerDatabase()) return null;
         if (runConnection == null) {
             Connection opened = db.connection();
-            opened.setAutoCommit(false);
+            try {
+                // Read-only is said before the transaction starts: a database that enforces it (PostgreSQL)
+                // then refuses a write itself; to the others (H2 for one) it is only a hint
+                if (definition.readOnly()) opened.setReadOnly(true);
+                opened.setAutoCommit(false);
+            } catch (SQLException e) {
+                try { opened.close(); } catch (SQLException ignored) { }
+                throw e;
+            }
             runConnection = opened;
             context.enlist(this);
         }
         return runConnection;
+    }
+
+    /** True for a database scripts only read: its run's transaction is rolled back, never committed. */
+    boolean readOnly() {
+        return definition.readOnly();
     }
 
     /** Makes what this run wrote to the database permanent. */
@@ -351,6 +430,8 @@ public class IconnResourceHandler implements ResourceHandler, ResourceContextAwa
         if (runConnection == null) return;
         try {
             runConnection.setAutoCommit(true);
+            // the pool's next borrower writes again
+            if (definition.readOnly()) runConnection.setReadOnly(false);
         } catch (SQLException ignored) {
             // as above
         }

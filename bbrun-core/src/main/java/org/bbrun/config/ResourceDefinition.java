@@ -4,6 +4,14 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
+/**
+ * A resource a script reaches by its name: an HTTP service, a database, a queue, a mailbox,
+ * files, or a mock of one.
+ *
+ * @param readOnly true for a database scripts only read ({@link #asReadOnly()}): a statement
+ *                 that changes rows is refused, its connection is opened read-only, and the
+ *                 transaction a run keeps on it is rolled back at the end, never committed
+ */
 public record ResourceDefinition(
         String name,
         String type,
@@ -16,11 +24,19 @@ public record ResourceDefinition(
         Object seed,
         String from,
         String mock,
-        Map<String, Object> connection
+        Map<String, Object> connection,
+        boolean readOnly
 ) {
     /** What bbrun reads of a resource itself; every other field goes to iconn as it is written. */
     public static final java.util.Set<String> OWN_FIELDS = java.util.Set.of(
             "type", "baseUrl", "headers", "auth", "mapping", "mappings", "mock", "mocks", "routes", "dir", "data", "from");
+
+    public ResourceDefinition(
+            String name, String type, String baseUrl, Map<String, String> headers, ResourceAuth auth,
+            String mapping, List<MockRoute> routes, String dir, Object seed, String from, String mock,
+            Map<String, Object> connection) {
+        this(name, type, baseUrl, headers, auth, mapping, routes, dir, seed, from, mock, connection, false);
+    }
 
     public ResourceDefinition(
             String name, String type, String baseUrl, Map<String, String> headers, ResourceAuth auth,
@@ -75,6 +91,18 @@ public record ResourceDefinition(
      */
     public boolean isReal() {
         return connection != null && connection.get("engine") != null;
+    }
+
+    /**
+     * The same resource, read-only: for a database whose data is not the scripts' to change.
+     * {@code execute} on it is refused, as is a {@code query} that changes rows; its connection
+     * is opened read-only (JDBC's {@code setReadOnly}), which a database that enforces it, as
+     * PostgreSQL does, turns into a refusal of its own, and others take as a hint; and a run
+     * of {@code IntegrationEngine}, which keeps one transaction for each database, rolls back
+     * what it did there when it ends, however it ends.
+     */
+    public ResourceDefinition asReadOnly() {
+        return new ResourceDefinition(name, type, baseUrl, headers, auth, mapping, routes, dir, seed, from, mock, connection, true);
     }
 
     public String resolvedType() {

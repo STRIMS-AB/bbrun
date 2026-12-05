@@ -30,6 +30,17 @@ import java.util.concurrent.Callable;
  * see nothing of this machine but the resources: no file and no environment variable,
  * unless {@code --allow-files} and {@code --allow-env} open some.
  *
+ * <p>With {@code --kfig <address>} a call that names resources by their keys in kfig gets them
+ * built from what kfig holds: the worker reads the key there with its own API key, and the
+ * secrets of the service from the environment variables named after them. Scripts still read
+ * no variable; a database read this way is read-only.
+ *
+ * <p>A run that brings no script is a task, named by its payload. The worker knows two:
+ * {@code query}, one read of one resource answered with numbers only, and {@code describe},
+ * which says what the worker is. It answers by name the queries its {@code bbrun.yaml} keeps
+ * ({@code queries:}), and with {@code --kfig} those that name a key of kfig. With
+ * {@code --no-scripts} it answers tasks and refuses every script.
+ *
  * <p>The API key comes from a file only its owner can read ({@code --key-file}) or from the
  * environment variable {@code BBRUN_WORKER_KEY}; never from the command line, where a
  * process list shows it.
@@ -63,6 +74,12 @@ public class WorkerCommand implements Callable<Integer> {
     @Option(names = { "-e", "--env" }, description = "Active environment name: the resources scripts reach")
     String environment;
 
+    @Option(names = { "--kfig" }, paramLabel = "<address>", description = "kfig's API address for the project's environment: https://kfig.dev/<project>/<environment>/api. A call that names resources by their keys in kfig gets them from there, a database read-only, and a query that names a key of kfig is answered from it (default: the worker takes nothing from kfig)")
+    String kfig;
+
+    @Option(names = { "--no-scripts" }, description = "Run no script: the worker answers tasks only, the queries its bbrun.yaml keeps (queries) and, with --kfig, those that name a key of kfig (default: it runs the scripts of its runs)")
+    boolean noScripts;
+
     @Option(names = { "--allow-files" }, paramLabel = "<folder>", description = "Scripts read files in this folder and below (default: scripts read no files)")
     Path allowFiles;
 
@@ -79,12 +96,18 @@ public class WorkerCommand implements Callable<Integer> {
     public Integer call() {
         Path resolved = Main.findConfig(configPath);
         if (configPath != null && resolved == null) return refused("No such configuration file: " + configPath);
-        BBRunConfig cfg = ConfigLoader.loadOrDefaults(resolved);
+        BBRunConfig cfg;
+        try {
+            cfg = ConfigLoader.loadOrDefaults(resolved);
+        } catch (ConfigurationException e) {
+            return refused(e.getMessage());
+        }
         Integer handedOver = Main.withLibraries(cfg);
         if (handedOver != null) return handedOver;
 
         Worker worker;
         String resources;
+        String queries;
         try {
             String key = key(keyFile, System.getenv());
             Map<String, String> variables = variables(allowEnv, key, System.getenv());
@@ -100,15 +123,25 @@ public class WorkerCommand implements Callable<Integer> {
                     : "resources of " + resolved.toAbsolutePath().normalize() + " (" + chosen.name() + "): "
                     + (chosen.resources().isEmpty() ? "none" : String.join(", ", chosen.resources().keySet().stream().sorted().toList()));
 
-            worker = Worker.at(address).key(key).pool(pool).zone(zone).name(name).slots(slots)
-                    .version("bbrun/" + Main.VERSION).scripts(scripts).build();
+            Worker.Builder builder = Worker.at(address).key(key).pool(pool).zone(zone).name(name).slots(slots)
+                    .version("bbrun/" + Main.VERSION).scripts(scripts).kfig(kfig);
+            worker = (noScripts ? builder.noScripts() : builder).build();
+            queries = worker.queries().isEmpty() ? null
+                    : "queries of " + resolved.toAbsolutePath().normalize() + " (" + chosen.name() + "): " + String.join(", ", worker.queries());
         } catch (IllegalArgumentException | ConfigurationException e) {
             return refused(e.getMessage());
         }
 
         say(worker, "bbrun " + Main.VERSION + ": " + worker);
-        say(worker, resources);
-        say(worker, "scripts read " + (allowFiles != null ? "files under " + allowFiles.toAbsolutePath().normalize() : "no files")
+        say(worker, resolved != null ? resources
+                : noScripts ? "no bbrun.yaml here: no resource and no query of this machine's own"
+                : worker.kfig() != null ? "no bbrun.yaml here: scripts reach no resource of this machine's own" : resources);
+        if (worker.kfig() != null) {
+            say(worker, "resources of kfig at " + worker.kfig() + " for the runs that name them; a database of kfig is only read");
+        }
+        if (queries != null) say(worker, queries);
+        say(worker, noScripts ? "no scripts (--no-scripts): this worker answers tasks only (queries)"
+                : "scripts read " + (allowFiles != null ? "files under " + allowFiles.toAbsolutePath().normalize() : "no files")
                 + " and " + (allowEnv.isEmpty() ? "no environment variables" : "the environment variables " + String.join(", ", allowEnv)));
         if (check) return 0;
 
