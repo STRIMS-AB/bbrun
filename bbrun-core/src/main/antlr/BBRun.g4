@@ -212,6 +212,8 @@ expression
     | expression '.' (IDENTIFIER | httpVerb | keyword) '(' argumentList? ')'  # MethodCallExpr
     | expression '.' (IDENTIFIER | keyword)                          # MemberAccessExpr
     | expression LBRACKET expression RBRACKET                                    # IndexAccessExpr
+    // A minus before an operand; a minus between two is subtraction, spaces or not (5-3 is 2)
+    | '-' expression                                                   # NegateExpr
     | expression ('*' | '/') expression                                # MulDivExpr
     | expression ('+' | '-') expression                                # AddSubExpr
     | expression ('==' | '!=' | '<' | '>' | '<=' | '>=') expression    # RelationalExpr
@@ -256,8 +258,9 @@ arrayLiteral
 // Lexer Rules
 // ============================================
 
+// Unsigned: a sign is the expression's (NegateExpr), else `5-3` reads as 5 and then -3
 NUMBER
-    : '-'? [0-9]+ ('.' [0-9]+)?
+    : [0-9]+ ('.' [0-9]+)?
     ;
 
 STRING

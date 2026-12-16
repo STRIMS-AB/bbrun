@@ -244,6 +244,7 @@ cd examples/quickstart
 | `bbrun run <files or folders>` | runs a suite, prints a summary, exits 1 when a script failed |
 | `bbrun libraries` | lists what each of `libraries` adds (a driver, a connector), fetching what is missing |
 | `bbrun load <script> --users <n> --iterations <n>` | runs the script as a load test (`--duration`, `--ramp-up`), timing each call on its own; `--out <file>` writes the result as JSON |
+| `bbrun load <script> --setup <script> --rate <n,n,…> --step <time>` | runs a second, step after step, each after a `--warm-up`, until one is the limit (`--max-p99`, `--max-failed`); the setup runs once, its cleanups at the end |
 | `bbrun validate <script>` | reads a script without running it |
 | `bbrun envs` | lists the environments and their resources |
 | `bbrun models` | lists the models of the DRef domain document |

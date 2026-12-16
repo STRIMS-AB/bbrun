@@ -19,3 +19,27 @@ subprojects {
         useJUnitPlatform()
     }
 }
+
+// Test coverage: `./gradlew test jacocoTestReport` writes build/reports/jacoco/test/ in each
+// module (html/index.html, and jacocoTestReport.csv by class). Only bbrun's own classes are
+// measured; the parser ANTLR generates is left out of the report.
+configure([project(':bbrun-core'), project(':bbrun-cli')]) {
+    apply plugin: 'jacoco'
+
+    tasks.named('test') {
+        jacoco {
+            includes = ['org.bbrun.*']
+        }
+    }
+
+    tasks.named('jacocoTestReport') {
+        reports {
+            xml.required = true
+            csv.required = true
+            html.required = true
+        }
+        classDirectories.setFrom(files(classDirectories.files.collect {
+            fileTree(dir: it, exclude: ['org/bbrun/parser/BBRun*'])
+        }))
+    }
+}

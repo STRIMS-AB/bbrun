@@ -16,7 +16,9 @@ public record EnvironmentConfig(
         Map<String, Object> queries
 ) {
     public EnvironmentConfig {
-        resources = resources != null ? Map.copyOf(resources) : Map.of();
+        // in the order of the file, as queries are (Map.copyOf's order changes from one run to the next)
+        resources = resources != null && !resources.isEmpty()
+                ? Collections.unmodifiableMap(new LinkedHashMap<>(resources)) : Map.of();
         queries = queries != null && !queries.isEmpty()
                 ? Collections.unmodifiableMap(new LinkedHashMap<>(queries)) : Map.of();
     }

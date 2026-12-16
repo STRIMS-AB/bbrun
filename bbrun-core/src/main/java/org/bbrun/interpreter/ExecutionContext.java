@@ -228,8 +228,8 @@ public class ExecutionContext {
     private final List<StepResult> steps = new ArrayList<>();
     private final Deque<Cleanup> cleanups = new ArrayDeque<>();
 
-    /** A cleanup block with the variables and credentials it was registered with. */
-    public record Cleanup(List<org.bbrun.ast.StatementNode> body, Map<String, Object> variables,
+    /** A cleanup block, where it was registered ({@code journey.bbrun line 12}), with the variables and credentials of that moment. */
+    public record Cleanup(List<org.bbrun.ast.StatementNode> body, String where, Map<String, Object> variables,
                           Map<String, Map<String, String>> credentials) {}
     private final Deque<java.nio.file.Path> scriptDirs = new ArrayDeque<>();
 
@@ -253,8 +253,8 @@ public class ExecutionContext {
      * Registers a cleanup block; they run last registered first when the script ends, each with the
      * variables and credentials of the moment it was registered.
      */
-    public void pushCleanup(List<org.bbrun.ast.StatementNode> body) {
-        cleanups.push(new Cleanup(body, new HashMap<>(getVariables()),
+    public void pushCleanup(List<org.bbrun.ast.StatementNode> body, String where) {
+        cleanups.push(new Cleanup(body, where, new HashMap<>(getVariables()),
                 resourceContext != null ? resourceContext.credentials() : Map.of()));
     }
 

@@ -51,6 +51,27 @@ class SuiteFilesTest {
     }
 
     @Test
+    void aFileAScriptOfTheFolderIncludesIsLeftOut() throws IOException {
+        Files.writeString(folder.resolve("a.bbrun"), "include \"lib/journey.bbrun\"\nprint \"a\"\n");
+        Files.createDirectories(folder.resolve("orders"));
+        Files.writeString(folder.resolve("orders/b.bbrun"), "step \"b\" {\n    include \"../lib/other.bbrun\"\n}\n");
+        script("lib/journey.bbrun");
+        script("lib/other.bbrun");
+        script("lib/standalone.bbrun");
+
+        assertEquals(List.of("a.bbrun", "lib/standalone.bbrun", "orders/b.bbrun"), suite(folder));
+    }
+
+    @Test
+    void anIncludedFileNamedByItselfStillRuns() throws IOException {
+        Path a = Files.writeString(folder.resolve("a.bbrun"), "include \"helper.bbrun\"\n");
+        Path helper = script("helper.bbrun");
+
+        assertEquals(List.of("a.bbrun", "helper.bbrun"), Main.RunCommand.expand(List.of(a, helper)).stream()
+                .map(f -> folder.relativize(f).toString()).toList());
+    }
+
+    @Test
     void aFolderGivenByNameRunsWhateverItIsCalled() throws IOException {
         script("mocks/payment-detail.bbrun");
         script("_reference/tests/a.bbrun");

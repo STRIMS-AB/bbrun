@@ -134,7 +134,20 @@ class ScenarioFeaturesTest {
                 """, lines);
         assertFalse(r.isSuccess());
         assertEquals("boom (line 5: false)", r.errorMessage());
-        assertEquals(List.of("INFO cleanup b", "INFO cleanup a", "ERROR boom (line 5: false)"), lines);
+        assertEquals(List.of("CLEAN cleanup of scenario.bbrun line 4", "INFO cleanup b",
+                "CLEAN cleanup of scenario.bbrun line 2", "INFO cleanup a", "ERROR boom (line 5: false)"), lines);
+    }
+
+    @Test
+    void aCleanupInAnIncludedFileSaysThatFile() throws IOException {
+        Files.writeString(dir.resolve("helper.bbrun"), "cleanup { print \"helper cleaned\" }\n");
+        List<String> lines = new ArrayList<>();
+        ExecutionResult r = run("""
+                include "helper.bbrun"
+                assert true
+                """, lines);
+        assertTrue(r.isSuccess(), r.errorMessage());
+        assertTrue(lines.contains("CLEAN cleanup of helper.bbrun line 1"), lines.toString());
     }
 
     @Test

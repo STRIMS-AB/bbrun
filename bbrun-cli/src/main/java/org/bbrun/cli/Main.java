@@ -7,6 +7,8 @@ import org.bbrun.json.Json;
 import org.bbrun.load.LoadTestConfig;
 import org.bbrun.load.LoadTestReport;
 import org.bbrun.load.LoadTestRunner;
+import org.bbrun.load.RateTestReport;
+import org.bbrun.load.StepReport;
 import org.bbrun.load.LiveStats;
 import dev.dref.DomainModel;
 import dev.dref.Property;
@@ -20,6 +22,7 @@ import picocli.CommandLine.Spec;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Callable;
 import java.util.concurrent.atomic.AtomicReference;
@@ -195,11 +198,13 @@ public class Main implements Callable<Integer> {
 
         /**
          * Files as given, folders as their .bbrun files in name order, leaving out names
-         * starting with _ (included scripts) and folders named mocks (the scripts of mock
-         * routes, which only answer a request).
+         * starting with _ (included scripts), folders named mocks (the scripts of mock
+         * routes, which only answer a request), and any file of a folder that a script of the
+         * run includes: a helper is not a script of its own.
          */
         static java.util.List<Path> expand(java.util.List<Path> paths) throws java.io.IOException {
             java.util.List<Path> out = new java.util.ArrayList<>();
+            java.util.Set<Path> fromFolders = new java.util.HashSet<>();
             for (Path p : paths) {
                 if (Files.isDirectory(p)) {
                     try (var walk = Files.walk(p)) {
@@ -219,13 +224,38 @@ public class Main implements Callable<Integer> {
                                     return true;
                                 })
                                 .sorted()
-                                .forEach(out::add);
+                                .forEach(f -> {
+                                    out.add(f);
+                                    fromFolders.add(f.toAbsolutePath().normalize());
+                                });
                     }
                 } else if (Files.isRegularFile(p)) {
                     out.add(p);
                 } else {
                     throw new IllegalArgumentException("Script file not found: " + p);
                 }
+            }
+            java.util.Set<Path> included = new java.util.HashSet<>();
+            for (Path f : out) included.addAll(includes(f));
+            out.removeIf(f -> {
+                Path abs = f.toAbsolutePath().normalize();
+                return fromFolders.contains(abs) && included.contains(abs);
+            });
+            return out;
+        }
+
+        private static final java.util.regex.Pattern INCLUDE =
+                java.util.regex.Pattern.compile("(?m)^\\s*include\\s+\"([^\"]+)\"");
+
+        /** The files {@code script} includes, relative to it, as absolute paths. */
+        static java.util.Set<Path> includes(Path script) {
+            java.util.Set<Path> out = new java.util.HashSet<>();
+            try {
+                java.util.regex.Matcher m = INCLUDE.matcher(Files.readString(script));
+                Path dir = script.toAbsolutePath().getParent();
+                while (m.find()) out.add(dir.resolve(m.group(1)).normalize());
+            } catch (java.io.IOException | RuntimeException e) {
+                // a file that cannot be read fails when it runs, and says why
             }
             return out;
         }
@@ -321,7 +351,7 @@ public class Main implements Callable<Integer> {
         }
     }
 
-    @Command(name = "load", description = "Run a script as a load test with concurrent users, live colored progress and a latency/success summary")
+    @Command(name = "load", description = "Run a script as a load test: concurrent users, or fixed rates step after step until the system cannot keep up")
     public static class LoadCommand implements Callable<Integer> {
         @Parameters(index = "0", description = "Script file to load test (.bbrun)")
         Path script;
@@ -343,6 +373,27 @@ public class Main implements Callable<Integer> {
 
         @Option(names = { "-r", "--ramp-up" }, description = "Time to ramp up to full concurrency, e.g. 5s (default: start all at once)")
         String rampUp;
+
+        @Option(names = { "--setup" }, description = "Script run once before: its variables and sign-ins are what every run starts from, its cleanups run once at the end")
+        Path setup;
+
+        @Option(names = { "--rate" }, split = ",", description = "Runs a second, one step after the other, e.g. 50,100,200 (instead of --users)")
+        List<Integer> rates;
+
+        @Option(names = { "--step" }, description = "How long each rate runs, e.g. 60s (default: 60s)")
+        String step;
+
+        @Option(names = { "--warm-up" }, description = "Before each step, the rate climbs from the step before's for this long, not counted, e.g. 10s (default: 10s)")
+        String warmUp;
+
+        @Option(names = { "--max-p99" }, description = "A step whose p99 passes this is the limit, e.g. 500ms (default: 1s)")
+        String maxP99;
+
+        @Option(names = { "--max-failed" }, description = "A step with more failed runs than this percentage is the limit (default: 1)")
+        Double maxFailed;
+
+        @Option(names = { "--max-in-flight" }, description = "Runs out at once at most; a run due above it is not started and counted (default: 10000)")
+        Integer maxInFlight;
 
         @Option(names = { "--no-color" }, description = "Disable colored output")
         boolean noColor;
@@ -366,6 +417,18 @@ public class Main implements Callable<Integer> {
             if (users < 1) {
                 throw new CommandLine.ParameterException(spec.commandLine(), "--users must be >= 1");
             }
+            if (setup != null && !Files.exists(setup)) {
+                throw new CommandLine.ParameterException(spec.commandLine(), "Setup script not found: " + setup);
+            }
+            boolean byRate = rates != null && !rates.isEmpty();
+            if (byRate && (iterations > 0 || duration != null || rampUp != null || users != 1)) {
+                throw new CommandLine.ParameterException(spec.commandLine(),
+                        "--rate runs steps of --step each: leave out --users, --iterations, --duration and --ramp-up");
+            }
+            if (!byRate && (step != null || warmUp != null || maxP99 != null || maxFailed != null || maxInFlight != null)) {
+                throw new CommandLine.ParameterException(spec.commandLine(),
+                        "--step, --warm-up, --max-p99, --max-failed and --max-in-flight go with --rate");
+            }
             Duration dur = duration != null ? parseDuration(spec, "--duration", duration) : null;
             Duration ramp = rampUp != null ? parseDuration(spec, "--ramp-up", rampUp) : null;
 
@@ -379,6 +442,13 @@ public class Main implements Callable<Integer> {
                         .rampUp(ramp)
                         .configPath(findConfig(configPath, script))
                         .environment(environment)
+                        .setup(setup)
+                        .rates(rates)
+                        .step(step != null ? parseDuration(spec, "--step", step) : null)
+                        .warmUp(warmUp != null ? parseDuration(spec, "--warm-up", warmUp) : null)
+                        .maxP99(maxP99 != null ? parseDuration(spec, "--max-p99", maxP99) : null)
+                        .maxFailedPercent(maxFailed != null ? maxFailed : LoadTestConfig.DEFAULT_MAX_FAILED_PERCENT)
+                        .maxInFlight(maxInFlight != null ? maxInFlight : LoadTestConfig.DEFAULT_MAX_IN_FLIGHT)
                         .build();
             } catch (IllegalArgumentException e) {
                 throw new CommandLine.ParameterException(spec.commandLine(), e.getMessage());
@@ -399,42 +469,108 @@ public class Main implements Callable<Integer> {
                     .build();
 
             LoadTestRunner runner = new LoadTestRunner(bbrun, config);
-            AtomicReference<LoadTestReport> reportRef = new AtomicReference<>();
+            AtomicReference<Object> reportRef = new AtomicReference<>();
             AtomicReference<Throwable> failure = new AtomicReference<>();
 
             reporter.printHeader(config);
             Thread worker = new Thread(() -> {
                 try {
-                    reportRef.set(runner.run());
+                    reportRef.set(config.byRate() ? runner.runRates() : runner.run());
                 } catch (Throwable t) {
                     failure.set(t);
                 }
             }, "load-test-worker");
+            // Ctrl-C: no new run starts, the runs out end, the setup's cleanups run, the summary is written
+            java.util.concurrent.CountDownLatch reported = new java.util.concurrent.CountDownLatch(1);
+            Thread onStop = new Thread(() -> {
+                runner.stop();
+                try {
+                    worker.join(120_000);
+                    reported.await(30, java.util.concurrent.TimeUnit.SECONDS);
+                } catch (InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                }
+            }, "load-test-stop");
+            Runtime.getRuntime().addShutdownHook(onStop);
             worker.start();
 
+            // The panel paints while runs are sent; before the setup's cleanup it ends, with the steps left
+            java.util.concurrent.atomic.AtomicInteger stepsShown = new java.util.concurrent.atomic.AtomicInteger();
+            Runnable showSteps = () -> {
+                List<StepReport> steps = runner.stepsSoFar();
+                if (steps.size() > stepsShown.get()) {
+                    reporter.clear();
+                    for (int i = stepsShown.get(); i < steps.size(); i++) printStep(reporter, config, steps.get(i));
+                    stepsShown.set(steps.size());
+                }
+            };
+            runner.beforeTearDown(() -> {
+                synchronized (reporter) {
+                    reporter.clear();
+                    showSteps.run();
+                }
+            });
             long lastRefresh = 0;
             while (worker.isAlive()) {
                 long now = System.currentTimeMillis();
-                if (now - lastRefresh >= 150) {
-                    reporter.paint(runner.snapshot());
-                    lastRefresh = now;
+                synchronized (reporter) {
+                    if (runner.loading()) {
+                        if (config.byRate()) {
+                            showSteps.run();
+                            reporter.rate(runner.currentRate(), runner.warming());
+                        }
+                        if (now - lastRefresh >= 150 && (!config.byRate() || runner.currentRate() > 0)) {
+                            reporter.paint(runner.snapshot());
+                            lastRefresh = now;
+                        }
+                    }
                 }
                 Thread.sleep(50);
             }
-            reporter.clear();
+            try {
+                synchronized (reporter) {
+                    reporter.clear();
+                }
+                try {
+                    Runtime.getRuntime().removeShutdownHook(onStop);
+                } catch (IllegalStateException ignored) {
+                    // shutting down already
+                }
 
-            Throwable t = failure.get();
-            if (t != null) {
-                throw new RuntimeException("Load test crashed: " + t.getMessage(), t);
-            }
+                Throwable t = failure.get();
+                if (t instanceof LoadTestRunner.NotStarted notStarted) {
+                    System.err.println(notStarted.getMessage());
+                    return 2;
+                }
+                if (t != null) {
+                    throw new RuntimeException("Load test crashed: " + t.getMessage(), t);
+                }
 
-            LoadTestReport report = reportRef.get();
-            reporter.printSummary(report);
-            if (out != null) {
-                Files.writeString(out, Json.writePretty(LoadTestReporter.reportJson(report, config)) + "\n");
-                System.out.println("  Written to " + out);
+                if (reportRef.get() instanceof RateTestReport rated) {
+                    List<StepReport> steps = rated.steps();
+                    for (int i = stepsShown.get(); i < steps.size(); i++) printStep(reporter, config, steps.get(i));
+                    reporter.printRateSummary(rated);
+                    if (out != null) {
+                        Files.writeString(out, Json.writePretty(LoadTestReporter.rateJson(rated, config)) + "\n");
+                        System.out.println("  Written to " + out);
+                    }
+                    return rated.stopped() ? 130 : rated.limit() == null ? 0 : 1;
+                }
+                LoadTestReport report = (LoadTestReport) reportRef.get();
+                reporter.printSummary(report);
+                if (out != null) {
+                    Files.writeString(out, Json.writePretty(LoadTestReporter.reportJson(report, config)) + "\n");
+                    System.out.println("  Written to " + out);
+                }
+                return report.failed() > report.total() * 0.05 ? 1 : 0;
+            } finally {
+                reported.countDown();
             }
-            return report.failed() > report.total() * 0.05 ? 1 : 0;
+        }
+
+        private static void printStep(LoadTestReporter reporter, LoadTestConfig config, StepReport step) {
+            boolean held = LoadTestRunner.limit(step, config) == null;
+            reporter.printStep(step, held);
         }
 
         private static Duration parseDuration(CommandSpec spec, String flag, String value) {

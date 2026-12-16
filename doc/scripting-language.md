@@ -28,10 +28,15 @@ bbrun envs -c bbrun.yaml                          # list environments/resources
 Every script reports a `SUCCESS`/`FAILURE` summary with assertion counts, the
 number of requests performed and its steps. `print` output goes to the console.
 
+A script's calls run one after another, never two at the same time; an open
+[WebSocket](#websockets) keeps receiving meanwhile. To make calls at the same time,
+`bbrun load script.bbrun --users 20` runs the script as twenty users at once.
+
 Given folders, or more than one file, `bbrun run` runs a suite: each script in
 name order (in a folder, files and folders whose name starts with `_` are left
 out: keep included files there; so is a folder named `mocks`, whose scripts answer
-a mock's routes), each in a fresh context, then a summary with one
+a mock's routes, and any file of the folder that a script of the run includes),
+each in a fresh context, then a summary with one
 `PASS`/`FAIL` line per script (its steps passed, its first failure) and the totals.
 The exit status is 0 only when every script passed. Without `-c`, the config is
 `bbrun.yaml` (or `.yml`, `.json`) in the current folder, else next to the first
@@ -48,6 +53,7 @@ Every run writes a log, line by line as it happens:
 | `INFO` | a `print` |
 | `WARN` | a failed `warn`; a cleanup that failed after the script had failed |
 | `CALL` | a resource or host service call and its answer: `shopApi.post /orders → 201 (12 ms)` |
+| `CLEAN` | a `cleanup` block starts, and where it was registered: `cleanup of journey.bbrun line 12` |
 | `DONE` | last, when the script passed: `passed in 120 ms · 12 assertions · 5 requests` |
 | `ERROR` | last, when it failed: the failure with its diagnostics (step, line, value found, last response) |
 
@@ -108,7 +114,9 @@ let note = {"text": "order ${order.id} is ${order.status}"}
 Inside the braces goes any expression. A string is filled in with its text, a number or
 boolean as written, an object or list as JSON, and `null` as nothing. Inside a `"..."`
 string, write the expression's own strings with single quotes (`"${find(items, 'sku', 'a1').qty}"`),
-as a `"` ends the string. `\${` keeps a `${` as it is: `"\${id}"` is the text `${id}`.
+as a `"` ends the string. `\${` keeps a `${` as it is: `"\${id}"` is the text `${id}`. A
+`${` that is never closed is a syntax error: in `"${env("X")}"` the inner `"` ends the string
+at `"${env("`, which the error names.
 
 ## Variables
 
@@ -134,7 +142,9 @@ let meta = { "tags": ["a", "b"], "nested": { "x": 1 } }
 
 There is no block scope: variables are visible from the point of declaration onward,
 in a step and after it. A [function](#functions) is the exception: its parameters and
-what it declares are its own.
+what it declares are its own. A name never declared is `null`, with no error: an included
+file gives a default with `if keyClient == null { let keyClient = "web" }`, and a misspelt
+name is `null` too, so it fails where it is used, not where it was misspelt.
 
 #### Setting a field or an item
 
@@ -252,6 +262,7 @@ print "  x  ".trim()               // "x"
 | `file(path [, contentType])` | a text file as the body, its content type from its extension |
 | `bytes(path [, contentType])` | a file's raw bytes as the body (an image, a PDF), its content type from its extension; see [Bytes](#bytes-files-that-are-not-text) |
 | `base64Bytes(text [, contentType])` | the bytes a base64 text holds, as a body (`response.bytes` of a download, sent again) |
+| `unzip(bytes)` | a zip's files by name, each as text: `unzip(response.bytes)["data/orders.json"]` (`response.bytes` or `bytes(path)`; 64 MiB at most) |
 | `timeout(ms)` | how long one call may wait for its answer, passed as an argument of the call: `timeout(40000)` or `timeout("40s")` |
 | `readText(path)`, `readJson(path)`, `readCsv(path)` | a file's text, its JSON, or its CSV rows (lists of string cells; quoted cells may hold commas, quotes and line breaks) |
 | `parseJson(text)`, `toJson(value)` | JSON text to a value, and back |
@@ -461,8 +472,10 @@ step "The portal reads it" {
 - `cleanup { ... }` registers a block that runs when the script ends, whether it passed
   or failed, the last registered first. It runs with the variables (and the
   credentials set by `authenticate`) of the moment it was registered, so register it
-  right after making what it removes. A failed cleanup fails a script that passed; after
-  a failure it is only a warning.
+  right after making what it removes: a variable set after that is not seen, and a
+  block registered at the top that tests it finds it unset. The log says each block as it
+  runs (`CLEAN cleanup of journey.bbrun line 12`). A failed cleanup fails a script that
+  passed; after a failure it is only a warning.
 - `include "path"` runs another script file here, in the same context: its variables,
   credentials and cleanups become the script's. The path is relative to the including
   file; an included file's own paths are relative to it.
@@ -473,7 +486,7 @@ step "The portal reads it" {
 resource, in place of the configured `auth`, until another `authenticate`. `auth` has
 the shape of the configuration's: `{"type": "bearer", "token": t}`, `{"type": "apikey",
 "headerName": "X-API-Key", "headerValue": k}`, `{"type": "basic", "username": u,
-"password": p}`, `{"type": "headers", "headers": {...}}`, or `{"type": "none"}`. A
+"password": p}`, `{"type": "headers", "headers": {...}}`, `{"type": "oauth"}`, or `{"type": "none"}`. A
 script that signs in can so use the token it got:
 
 ```bbrun
@@ -482,6 +495,18 @@ assert response.status == 302                    // redirects are answered, not 
 api.post("/token", { "code": urlParam(response.headers.location, "code") })
 authenticate(api, { "type": "bearer", "token": response.body.accessToken })
 api.get("/me")
+```
+
+`{"type": "oauth"}` signs in in the browser, for a service that says where (OAuth 2.1, as
+for an MCP server): the first call it answers 401 with `WWW-Authenticate` opens the sign-in
+page, and the call goes again with the token got. bbrun finds the authorization server
+(RFC 9728, RFC 8414), registers a client (RFC 7591) unless `clientId` names one, signs in
+with PKCE and a `resource`, and keeps the token while it runs, renewed when refused.
+`clientName` names the client registered; `scope` asks for a scope.
+
+```bbrun
+authenticate(mcp, { "type": "oauth", "clientName": "load test" })
+mcp.post("/", { "jsonrpc": "2.0", "id": 1, "method": "tools/list" })
 ```
 
 Arguments of an HTTP call after the path are its body and its options, in any order:

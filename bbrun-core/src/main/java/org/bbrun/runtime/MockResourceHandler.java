@@ -133,6 +133,8 @@ public class MockResourceHandler implements ResourceHandler, ResourceContextAwar
         if (o instanceof Boolean b) return b;
         if (o instanceof Number n) return n.doubleValue() != 0;
         if (o instanceof String s) return !s.isEmpty();
+        if (o instanceof java.util.Collection<?> c) return !c.isEmpty();
+        if (o instanceof java.util.Map<?, ?> m) return !m.isEmpty();
         return true;
     }
 
@@ -161,6 +163,7 @@ public class MockResourceHandler implements ResourceHandler, ResourceContextAwar
         MockRoute route = match.route();
         int status = route.status() != null ? route.status() : 200;
         Object data = null;
+        Map<String, String> headers = responseHeaders(route, customHeaders);
 
         if (route.expr() != null) {
             data = evaluateExpression(route.expr(), verb, path, body, match.params(), match.query(), customHeaders);
@@ -168,13 +171,14 @@ public class MockResourceHandler implements ResourceHandler, ResourceContextAwar
             MockResult scriptResult = runScript(route.script(), verb, path, body, match, customHeaders);
             status = scriptResult.status();
             data = scriptResult.body();
+            headers.putAll(scriptResult.headers()); // respond(status, body, headers): over the route's own
         } else if (route.file() != null) {
             data = loadFixture(route.file());
         } else if (route.data() != null) {
             data = route.data();
         }
 
-        return new ResponseObject(status, responseHeaders(route, customHeaders), data, duration);
+        return new ResponseObject(status, headers, data, duration);
     }
 
     private Map<String, String> responseHeaders(MockRoute route, Map<String, String> customHeaders) {
@@ -236,9 +240,9 @@ public class MockResourceHandler implements ResourceHandler, ResourceContextAwar
         }
         MockResponseSink sink = ctx.getMockSink();
         if (sink.isResponded()) {
-            return new MockResult(sink.getStatus(), sink.getBody());
+            return new MockResult(sink.getStatus(), sink.getBody(), sink.getHeaders());
         }
-        return new MockResult(200, null);
+        return new MockResult(200, null, Map.of());
     }
 
     private ExecutionContext newMockContext(String verb, String path, Object body,
@@ -260,7 +264,8 @@ public class MockResourceHandler implements ResourceHandler, ResourceContextAwar
     // Generic lifecycle fallback (unmatched requests)
     // ---------------------------------------------------------------
 
-    private ResponseObject lifecycleFallback(String normalizedVerb, String path, Object body, long duration) {
+    // One store for every run of a session: load tests call it from many threads at once
+    private synchronized ResponseObject lifecycleFallback(String normalizedVerb, String path, Object body, long duration) {
         if ("get".equals(normalizedVerb)) {
             List<Object> collection = collections.get(path);
             if (collection != null) {
@@ -338,7 +343,7 @@ public class MockResourceHandler implements ResourceHandler, ResourceContextAwar
 
     private record RouteMatch(MockRoute route, Map<String, String> params, Map<String, String> query) {}
 
-    private record MockResult(int status, Object body) {}
+    private record MockResult(int status, Object body, Map<String, String> headers) {}
 
     /**
      * A compiled route matcher. The {@code path} pattern may contain

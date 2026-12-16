@@ -90,6 +90,7 @@ public class ConsoleReporter {
             case "CALL" -> { if (verbose) System.out.println(color(DIM, "  call  " + message)); }
             case "GOAL" -> System.out.println(color(DIM, "  goal  ") + color(BOLD, message));
             case "STEP" -> System.out.println(color(CYAN, "  step  ") + message);
+            case "CLEAN" -> System.out.println(color(DIM, "  clean " + message.replaceFirst("^cleanup of ", "")));
             case "WARN" -> System.out.println(color(YELLOW, "  ⚠ " + message));
             default -> System.out.println(color(DIM, "        ") + message);
         }

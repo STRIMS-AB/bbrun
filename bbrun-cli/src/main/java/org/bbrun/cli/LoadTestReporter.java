@@ -5,6 +5,8 @@ import org.bbrun.load.LiveStats;
 import org.bbrun.load.LoadSample;
 import org.bbrun.load.LoadTestConfig;
 import org.bbrun.load.LoadTestReport;
+import org.bbrun.load.RateTestReport;
+import org.bbrun.load.StepReport;
 
 import java.io.PrintStream;
 import java.util.Locale;
@@ -36,6 +38,9 @@ public class LoadTestReporter {
 
     private LoadTestConfig config;
     private int paintedLines;
+    private boolean dirty;
+    private int rate;
+    private boolean warming;
 
     public LoadTestReporter(boolean colorEnabled, boolean live, int width) {
         this(System.out, colorEnabled, live, width);
@@ -75,7 +80,19 @@ public class LoadTestReporter {
         StringBuilder sb = new StringBuilder();
         sb.append(color(BOLD + CYAN, "\u26A1 BBRun Load Test")).append('\n');
         sb.append(color(DIM, "   Script: ")).append(cfg.script()).append('\n');
-        sb.append(color(DIM, "   Users:  ")).append(cfg.users());
+        if (cfg.byRate()) {
+            sb.append(color(DIM, "   Rates:  ")).append(String.join(", ", cfg.rates().stream().map(String::valueOf).toList()))
+                    .append(" runs/s");
+            sb.append(color(DIM, "   Step: ")).append(formatDuration(cfg.step().toMillis()));
+            if (!cfg.warmUp().isZero()) sb.append(color(DIM, " after ")).append(formatDuration(cfg.warmUp().toMillis())).append(" warming up");
+            sb.append(color(DIM, "   Stops at: ")).append("p99 > ").append(cfg.maxP99().toMillis()).append(" ms or ")
+                    .append(fmt(cfg.maxFailedPercent())).append(" % failed");
+        } else {
+            sb.append(color(DIM, "   Users:  ")).append(cfg.users());
+        }
+        if (cfg.setup() != null) {
+            sb.append(color(DIM, "   Setup: ")).append(cfg.setup());
+        }
         if (cfg.iterations() > 0) {
             sb.append(color(DIM, "   Iterations: ")).append(cfg.iterations());
         }
@@ -95,10 +112,17 @@ public class LoadTestReporter {
         out.println(sb);
     }
 
+    /** The rate of the step being painted, in a load test by rate. */
+    public void rate(int rate, boolean warming) {
+        this.rate = rate;
+        this.warming = warming;
+    }
+
     /**
      * Repaints the live progress panel (in place on interactive terminals).
      */
     public void paint(LiveStats stats) {
+        dirty = true;
         String[] lines = render(stats);
         if (live) {
             if (paintedLines > 0) {
@@ -122,6 +146,8 @@ public class LoadTestReporter {
      * Clears the live panel so the terminal ends back on a clean line.
      */
     public void clear() {
+        if (!dirty) return;
+        dirty = false;
         if (!live || paintedLines == 0) {
             out.println();
             paintedLines = 0;
@@ -171,17 +197,13 @@ public class LoadTestReporter {
             out.println();
             out.println(color(BOLD + CYAN, "  Calls (ms)") + color(DIM, "   each call on its own; an iteration's latency mixes them"));
             int shown = 0;
+            widthFor(report.calls());
             for (CallStats c : report.calls()) {
                 if (shown++ == 20) {
                     out.println(color(DIM, "    ... and " + (report.calls().size() - 20) + " more; --out writes them all"));
                     break;
                 }
-                String name = c.resource() + " " + c.operation() + (c.path() == null ? "" : " " + c.path());
-                if (name.length() > 44) name = name.substring(0, 43) + "\u2026";
-                out.println("    " + String.format(Locale.ROOT, "%-44s", name) + color(DIM, " n ") + pad(c.n())
-                        + (c.failed() > 0 ? color(RED, "  \u2716 " + c.failed()) : "")
-                        + color(DIM, "  p50 ") + paintLatency(c.p50Ms()) + color(DIM, "p95 ") + paintLatency(c.p95Ms())
-                        + color(DIM, "p99 ") + paintLatency(c.p99Ms()) + color(DIM, "max ") + paintLatency(c.maxMs()));
+                printCall(c);
             }
         }
 
@@ -191,6 +213,140 @@ public class LoadTestReporter {
             showFailures(report, 10);
         }
         out.println();
+    }
+
+    /** One line for a step that ended: held or not, how many runs a second ended, and their times. */
+    public void printStep(StepReport s, boolean held) {
+        String mark = held ? color(GREEN, "\u2714") : color(RED, "\u2716");
+        out.println("  " + mark + " " + color(BOLD, String.format(Locale.ROOT, "%6d/s", s.rate()))
+                + color(DIM, "  ended ") + String.format(Locale.ROOT, "%8.1f/s", s.perSecond())
+                + color(DIM, "  p50 ") + paintLatency(s.p50Ms()) + color(DIM, "p95 ") + paintLatency(s.p95Ms())
+                + color(DIM, "p99 ") + paintLatency(s.p99Ms()) + color(DIM, "max ") + paintLatency(s.maxMs())
+                + (s.failed() > 0 ? color(RED, " \u2716 " + s.failed() + " failed") : "")
+                + (s.skipped() > 0 ? color(YELLOW, " " + s.skipped() + " not started") : ""));
+        out.flush();
+    }
+
+    public void printRateSummary(RateTestReport report) {
+        out.println();
+        StepReport held = report.heldStep();
+        if (report.stopped()) {
+            out.println(color(BOLD + YELLOW, "\u26A0 Stopped" + (report.steps().isEmpty() ? "" : " in the step of " + report.steps().getLast().rate() + "/s"))
+                    + color(DIM, held != null ? "; held " + report.held() + " runs a second before" : ""));
+        } else if (report.limit() == null) {
+            out.println(color(BOLD + GREEN, "\u2714 Every step held: " + report.held() + " runs a second"));
+        } else if (held != null) {
+            out.println(color(BOLD + YELLOW, "\u26A0 Held " + report.held() + " runs a second") + color(DIM, "; then " + report.limit()));
+        } else {
+            out.println(color(BOLD + RED, "\u2716 Not even the first step held") + color(DIM, ": " + report.limit()));
+        }
+        StepReport shown = held != null ? held : (report.steps().isEmpty() ? null : report.steps().getLast());
+        if (shown != null && !shown.calls().isEmpty()) {
+            out.println();
+            out.println(color(BOLD + CYAN, "  Calls at " + shown.rate() + "/s (ms)"));
+            int n = 0;
+            widthFor(shown.calls());
+            for (CallStats c : shown.calls()) {
+                if (n++ == 20) {
+                    out.println(color(DIM, "    ... and " + (shown.calls().size() - 20) + " more; --out writes them all"));
+                    break;
+                }
+                printCall(c);
+            }
+        }
+        StepReport last = report.steps().isEmpty() ? null : report.steps().getLast();
+        if (last != null && !last.errors().isEmpty()) {
+            out.println();
+            out.println(color(BOLD + RED, "  Failures at " + last.rate() + "/s"));
+            last.errors().entrySet().stream().sorted(java.util.Map.Entry.<String, Long>comparingByValue().reversed())
+                    .forEach(e -> {
+                        String err = e.getKey();
+                        if (err.length() > width - 16) err = err.substring(0, Math.max(0, width - 19)) + "...";
+                        out.println(color(RED, "    \u2716 ") + pad(e.getValue()) + "  " + err);
+                    });
+        }
+        out.println();
+    }
+
+    private static final int NAME_WIDTH = 72;
+
+    private static String callName(CallStats c) {
+        return c.resource() + " " + c.operation() + (c.path() == null ? "" : " " + c.path());
+    }
+
+    /** As wide as the longest name of {@code calls}, 72 at most, so that names are rarely cut. */
+    private int nameWidth;
+
+    private void widthFor(java.util.List<CallStats> calls) {
+        nameWidth = Math.min(NAME_WIDTH, Math.max(20, calls.stream().mapToInt(c -> callName(c).length()).max().orElse(20)));
+    }
+
+    private void printCall(CallStats c) {
+        String name = callName(c);
+        int w = nameWidth > 0 ? nameWidth : 44;
+        if (name.length() > w) name = name.substring(0, w - 1) + "\u2026";
+        out.println("    " + String.format(Locale.ROOT, "%-" + w + "s", name) + color(DIM, " n ") + pad(c.n())
+                + (c.failed() > 0 ? color(RED, "  \u2716 " + c.failed()) : "")
+                + color(DIM, "  p50 ") + paintLatency(c.p50Ms()) + color(DIM, "p95 ") + paintLatency(c.p95Ms())
+                + color(DIM, "p99 ") + paintLatency(c.p99Ms()) + color(DIM, "max ") + paintLatency(c.maxMs()));
+    }
+
+    /** A load test by rate as the JSON object {@code --out} writes: each step, what held, and why it stopped. */
+    static java.util.Map<String, Object> rateJson(RateTestReport r, LoadTestConfig config) {
+        java.util.Map<String, Object> run = new java.util.LinkedHashMap<>();
+        run.put("script", config.script() == null ? null : config.script().getFileName().toString());
+        run.put("rates", config.rates());
+        run.put("stepMs", config.step().toMillis());
+        run.put("warmUpMs", config.warmUp().toMillis());
+        run.put("maxP99Ms", config.maxP99().toMillis());
+        run.put("maxFailedPercent", config.maxFailedPercent());
+        run.put("finishedAt", java.time.Instant.now().toString());
+        run.put("held", r.held());
+        run.put("limit", r.limit());
+        run.put("stopped", r.stopped());
+        java.util.List<Object> steps = new java.util.ArrayList<>();
+        for (StepReport s : r.steps()) {
+            java.util.Map<String, Object> step = new java.util.LinkedHashMap<>();
+            step.put("rate", s.rate());
+            step.put("startedAt", s.startedAt());
+            step.put("endedAt", s.endedAt());
+            step.put("runs", s.runs());
+            step.put("failed", s.failed());
+            step.put("skipped", s.skipped());
+            step.put("perSecond", s.perSecond());
+            step.put("requests", s.requests());
+            java.util.Map<String, Object> latency = new java.util.LinkedHashMap<>();
+            latency.put("p50", s.p50Ms());
+            latency.put("p95", s.p95Ms());
+            latency.put("p99", s.p99Ms());
+            latency.put("max", s.maxMs());
+            step.put("runMs", latency);
+            step.put("calls", callsJson(s.calls()));
+            step.put("errors", new java.util.LinkedHashMap<>(s.errors()));
+            steps.add(step);
+        }
+        run.put("steps", steps);
+        return run;
+    }
+
+    private static java.util.List<Object> callsJson(java.util.List<CallStats> list) {
+        java.util.List<Object> calls = new java.util.ArrayList<>();
+        for (CallStats c : list) {
+            java.util.Map<String, Object> call = new java.util.LinkedHashMap<>();
+            call.put("resource", c.resource());
+            call.put("operation", c.operation());
+            call.put("path", c.path());
+            call.put("n", c.n());
+            call.put("failed", c.failed());
+            call.put("avg", c.avgMs());
+            call.put("p50", c.p50Ms());
+            call.put("p90", c.p90Ms());
+            call.put("p95", c.p95Ms());
+            call.put("p99", c.p99Ms());
+            call.put("max", c.maxMs());
+            calls.add(call);
+        }
+        return calls;
     }
 
     /**
@@ -220,23 +376,7 @@ public class LoadTestReporter {
         latency.put("p99", r.p99Ms());
         latency.put("max", r.maxLatencyMs());
         run.put("iterationMs", latency);
-        java.util.List<Object> calls = new java.util.ArrayList<>();
-        for (CallStats c : r.calls()) {
-            java.util.Map<String, Object> call = new java.util.LinkedHashMap<>();
-            call.put("resource", c.resource());
-            call.put("operation", c.operation());
-            call.put("path", c.path());
-            call.put("n", c.n());
-            call.put("failed", c.failed());
-            call.put("avg", c.avgMs());
-            call.put("p50", c.p50Ms());
-            call.put("p90", c.p90Ms());
-            call.put("p95", c.p95Ms());
-            call.put("p99", c.p99Ms());
-            call.put("max", c.maxMs());
-            calls.add(call);
-        }
-        run.put("calls", calls);
+        run.put("calls", callsJson(r.calls()));
         return run;
     }
 
@@ -264,6 +404,11 @@ public class LoadTestReporter {
 
     private String targetText(LiveStats s) {
         StringBuilder sb = new StringBuilder();
+        if (config != null && config.byRate()) {
+            if (warming) return "step " + rate + "/s \u00B7 warming up, not counted";
+            return "step " + rate + "/s \u00B7 " + formatDuration(Math.min(s.elapsedMs(), config.step().toMillis()))
+                    + " of " + formatDuration(config.step().toMillis());
+        }
         sb.append("elapsed ").append(formatDuration(s.elapsedMs()));
         if (config != null && config.iterations() > 0) {
             sb.append(" \u00B7 iterations ").append(s.total()).append("/").append(config.iterations());
@@ -275,6 +420,9 @@ public class LoadTestReporter {
     }
 
     private double progress(LiveStats s) {
+        if (config != null && config.byRate()) {
+            return Math.min(1.0, s.elapsedMs() / (double) config.step().toMillis());
+        }
         if (config != null && config.iterations() > 0) {
             return Math.min(1.0, s.total() / (double) config.iterations());
         }

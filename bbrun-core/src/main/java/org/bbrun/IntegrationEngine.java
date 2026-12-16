@@ -387,7 +387,7 @@ public final class IntegrationEngine {
 
         /** Register any programmatic resource definition. */
         public Builder resource(ResourceDefinition def) {
-            if (resources.containsKey(def.name())) {
+            if (resources.containsKey(def.name()) || services.containsKey(def.name())) {
                 throw new ConfigurationException("Duplicate resource name: '" + def.name() + "'");
             }
             resources.put(def.name(), def);
@@ -410,6 +410,12 @@ public final class IntegrationEngine {
 
         public IntegrationEngine build() {
             BBRunConfig cfg = mergedConfig();
+            // A service named as a resource of the configuration file would fail every run
+            for (String name : services.keySet()) {
+                if (cfg.getEnvironment(null).hasResource(name)) {
+                    throw new ConfigurationException("Duplicate resource name: '" + name + "'");
+                }
+            }
 
             if (imported != null && imported.dref() != null) {
                 Path domainFile = resolve(imported.dref().domain(), "domain.json", cfg);

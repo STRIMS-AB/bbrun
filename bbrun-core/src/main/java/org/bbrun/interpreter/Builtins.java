@@ -28,6 +28,9 @@ import java.util.Map;
  */
 final class Builtins {
 
+    /** The most bytes {@code unzip()} unpacks from one zip, all entries together. */
+    private static final int UNZIP_MOST = 64 << 20;
+
     private Builtins() {}
 
     static Object call(Interpreter in, String name, List<ExpressionNode> args) {
@@ -139,6 +142,37 @@ final class Builtins {
                 String[] parts = String.valueOf(in.evaluate(args.get(0))).split("\\.");
                 if (parts.length < 2) throw new RuntimeException("jwtClaims(): not a JWT");
                 yield Json.parse(new String(java.util.Base64.getUrlDecoder().decode(parts[1].replace("=", "")), StandardCharsets.UTF_8));
+            }
+            case "unzip" -> {
+                // A zip's entries by name, each as UTF-8 text: what an export or a download holds
+                if (args.isEmpty()) throw new RuntimeException("unzip(bytes) needs the zip: response.bytes, or bytes(path)");
+                Object v = in.evaluate(args.get(0));
+                if (v == null) throw new RuntimeException("unzip(): the zip is null");
+                byte[] zip;
+                if (v instanceof BinaryBody b) {
+                    zip = b.bytes();
+                } else {
+                    try {
+                        zip = java.util.Base64.getDecoder().decode(String.valueOf(v).replaceAll("\\s", ""));
+                    } catch (IllegalArgumentException e) {
+                        throw new RuntimeException("unzip(): neither bytes nor base64: " + e.getMessage());
+                    }
+                }
+                Map<String, Object> entries = new LinkedHashMap<>();
+                long total = 0;
+                try (java.util.zip.ZipInputStream z = new java.util.zip.ZipInputStream(new java.io.ByteArrayInputStream(zip), StandardCharsets.UTF_8)) {
+                    for (java.util.zip.ZipEntry e = z.getNextEntry(); e != null; e = z.getNextEntry()) {
+                        if (e.isDirectory()) continue;
+                        byte[] content = z.readNBytes(UNZIP_MOST + 1);
+                        total += content.length;
+                        if (total > UNZIP_MOST) throw new RuntimeException("unzip(): the zip holds more than " + (UNZIP_MOST >> 20) + " MiB");
+                        entries.put(e.getName(), new String(content, StandardCharsets.UTF_8));
+                    }
+                } catch (IOException e) {
+                    throw new RuntimeException("unzip(): not a zip: " + e.getMessage());
+                }
+                if (entries.isEmpty() && (zip.length < 4 || zip[0] != 'P' || zip[1] != 'K')) throw new RuntimeException("unzip(): not a zip");
+                yield entries;
             }
             case "sha256Hex" -> {
                 Object v = in.evaluate(args.get(0));

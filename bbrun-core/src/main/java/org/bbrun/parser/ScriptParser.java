@@ -44,6 +44,8 @@ public class ScriptParser {
      * "no viable alternative at input 'forget'".
      */
     static String reservedWordHint(Recognizer<?, ?> recognizer, Object offendingSymbol) {
+        if (offendingSymbol instanceof Token t && "?".equals(t.getText()))
+            return " (there is no a ? b : c: write if/else)";
         if (!(offendingSymbol instanceof Token token) || !(recognizer instanceof Parser parser)) return "";
         String literal = parser.getVocabulary().getLiteralName(token.getType());
         if (literal == null || !literal.matches("'[a-z]+'")) return "";
@@ -54,6 +56,57 @@ public class ScriptParser {
         boolean namePosition = List.of("let", "for", "function").contains(before)
                 || index + 1 < tokens.size() && "=".equals(tokens.get(index + 1).getText());
         return namePosition ? " (" + literal + " is a reserved word: it cannot name a variable, a loop variable or a function)" : "";
+    }
+
+    /**
+     * A string whose {@code ${} is never closed is an error: {@code "${env("X")}"} ends the string
+     * at the inner quote, and the script would otherwise go on with a wrong value and a stray name.
+     */
+    static List<String> unclosedInterpolations(CommonTokenStream tokens) {
+        tokens.fill();
+        List<String> errors = new ArrayList<>();
+        for (Token token : tokens.getTokens()) {
+            if (token.getType() != BBRunLexer.STRING) continue;
+            String raw = token.getText();
+            String text = AstBuilder.unescape(raw.substring(1, raw.length() - 1));
+            int from = 0;
+            int open;
+            while ((open = text.indexOf("${", from)) >= 0) {
+                if (open > 0 && text.charAt(open - 1) == '\\') {
+                    from = open + 2;
+                    continue;
+                }
+                int close = closingBrace(text, open + 2);
+                if (close < 0) {
+                    errors.add("Line " + token.getLine() + ":" + token.getCharPositionInLine() + " the ${ of " + raw
+                            + " is not closed: inside \"...\" write the expression's strings in single quotes"
+                            + " (\"${env('NAME')}\"), or write \\${ for the text ${");
+                    break;
+                }
+                from = close + 1;
+            }
+        }
+        return errors;
+    }
+
+    /** The index of the brace that closes the one before {@code from}, skipping string literals; -1 when none does. */
+    public static int closingBrace(String text, int from) {
+        int depth = 1;
+        char quote = 0;
+        for (int i = from; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (quote != 0) {
+                if (c == '\\') i++;
+                else if (c == quote) quote = 0;
+            } else if (c == '"' || c == '\'') {
+                quote = c;
+            } else if (c == '{') {
+                depth++;
+            } else if (c == '}' && --depth == 0) {
+                return i;
+            }
+        }
+        return -1;
     }
 
     public static ScriptNode parse(String scriptContent) {
@@ -76,6 +129,7 @@ public class ScriptParser {
         parser.addErrorListener(errorListener);
 
         BBRunParser.ScriptContext tree = parser.script();
+        errors.addAll(unclosedInterpolations(tokens));
 
         if (!errors.isEmpty()) {
             throw new RuntimeException("Script syntax errors:\n  " + String.join("\n  ", errors));

@@ -315,6 +315,16 @@ public class AstBuilder extends BBRunBaseVisitor<Object> {
         return new ContainsNode(left, right, true, ctx.getStart().getLine());
     }
 
+    /** {@code -x}: a number literal is negative ({@code -1}); anything else is {@code 0 - x}. */
+    @Override
+    public Object visitNegateExpr(BBRunParser.NegateExprContext ctx) {
+        ExpressionNode operand = (ExpressionNode) visit(ctx.expression());
+        int line = ctx.getStart().getLine();
+        if (operand instanceof LiteralNode lit && lit.value() instanceof Long n) return new LiteralNode(-n, line);
+        if (operand instanceof LiteralNode lit && lit.value() instanceof Double d) return new LiteralNode(-d, line);
+        return new BinaryOpNode("-", new LiteralNode(0L, line), operand, line);
+    }
+
     @Override
     public Object visitNotExpr(BBRunParser.NotExprContext ctx) {
         ExpressionNode operand = (ExpressionNode) visit(ctx.expression());

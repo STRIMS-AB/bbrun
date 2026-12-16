@@ -15,6 +15,7 @@ final class Lines {
             case "CALL", "DEBUG" -> new LogBuffer.Line("DEBUG", message, at);
             case "GOAL" -> new LogBuffer.Line("INFO", "Goal: " + message, at);
             case "STEP" -> new LogBuffer.Line("INFO", "Step: " + message, at);
+            case "CLEAN" -> new LogBuffer.Line("INFO", "Cleanup: " + message.replaceFirst("^cleanup of ", ""), at);
             case "DONE" -> new LogBuffer.Line("INFO", "Done: " + message, at);
             case "WARN" -> new LogBuffer.Line("WARN", message, at);
             case "ERROR" -> new LogBuffer.Line("ERROR", message, at);

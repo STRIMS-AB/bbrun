@@ -177,8 +177,9 @@ public class ConfigLoader {
         return libraries;
     }
 
+    /** No configuration: the environment {@code default}, with no resources, so a script that calls none still runs. */
     public static BBRunConfig emptyConfig() {
-        return new BBRunConfig("1.0", "default", Map.of(), DrefConfig.defaults());
+        return new BBRunConfig("1.0", "default", Map.of("default", new EnvironmentConfig("default", Map.of())), DrefConfig.defaults());
     }
 
     /**

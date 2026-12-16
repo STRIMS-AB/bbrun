@@ -14,8 +14,12 @@ public class ResourceContext implements AutoCloseable {
 
     private final EnvironmentConfig environment;
     private final ResourceManager resourceManager;
-    private final Map<String, ResourceHandler> handlers = new LinkedHashMap<>();
+    private final Map<String, ResourceHandler> handlers;
     private final Map<String, Map<String, String>> credentials = new HashMap<>();
+    /** The resources whose sign-in authenticate(..., {type: oauth}) left to the first 401: their settings. */
+    private final Map<String, Map<String, Object>> oauth = new HashMap<>();
+    /** False for a {@link #view()}: the connections are its owner's, which closes them. */
+    private final boolean owner;
     private HostAccess host = HostAccess.OPEN;
 
     public ResourceContext(EnvironmentConfig environment) {
@@ -24,6 +28,8 @@ public class ResourceContext implements AutoCloseable {
 
     public ResourceContext(EnvironmentConfig environment, Path baseDir) {
         this.environment = environment;
+        this.handlers = new LinkedHashMap<>();
+        this.owner = true;
 
         Map<String, dev.iconn.api.ResourceDefinition> iconnDefs = new LinkedHashMap<>();
         if (environment != null && environment.resources() != null) {
@@ -63,6 +69,23 @@ public class ResourceContext implements AutoCloseable {
                 }
             });
         }
+    }
+
+    /** A view of {@code base}: its resources and their connections, with credentials of its own. */
+    private ResourceContext(ResourceContext base) {
+        this.environment = base.environment;
+        this.resourceManager = base.resourceManager;
+        this.handlers = base.handlers;
+        this.host = base.host;
+        this.owner = false;
+    }
+
+    /**
+     * The same resources on the same connections, with credentials of their own: one run of a
+     * load test among many at once. Closing a view keeps the connections; its owner closes them.
+     */
+    public ResourceContext view() {
+        return new ResourceContext(this);
     }
 
     /** What scripts run with these resources may see of the machine (mock handler scripts too). */
@@ -125,7 +148,24 @@ public class ResourceContext implements AutoCloseable {
                 plain.add(arg);
             }
         }
-        return handler.execute(operation, plain, sent.isEmpty() ? null : sent, options);
+        ResponseObject response = handler.execute(operation, plain, sent.isEmpty() ? null : sent, options);
+        Map<String, Object> signIn = oauth.get(resourceName);
+        if (response.status() == 401 && signIn != null && !elsewhere) {
+            // The resource says where to sign in: the member signs in in the browser, the call goes again with the token
+            String used = credentials.getOrDefault(resourceName, Map.of()).get("Authorization");
+            String rejected = used == null ? null : used.substring(used.indexOf(' ') + 1);
+            // Twice at most: the token kept from an earlier sign-in may be refused too, then it is renewed
+            for (int attempt = 0; attempt < 2 && response.status() == 401; attempt++) {
+                String token = OAuthSignIn.token(handler.getDefinition().baseUrl(), response.headers().get("WWW-Authenticate"),
+                        rejected, signIn);
+                if (token.equals(rejected)) break;
+                credentials.computeIfAbsent(resourceName, k -> new LinkedHashMap<>()).put("Authorization", "Bearer " + token);
+                sent.put("Authorization", "Bearer " + token);
+                response = handler.execute(operation, plain, sent, options);
+                rejected = token;
+            }
+        }
+        return response;
     }
 
     /** True when {@code target} (an absolute URL) is on the origin of {@code baseUrl}: scheme, host and port. */
@@ -153,15 +193,22 @@ public class ResourceContext implements AutoCloseable {
     /**
      * Sends these credentials with every later call to the resource, in place of the configured
      * ones: {@code {type: bearer, token}}, {@code {type: apikey, headerName, headerValue}},
-     * {@code {type: basic, username, password}}, {@code {type: headers, headers: {...}}}, or
-     * {@code {type: none}} to stop sending what an earlier call set.
+     * {@code {type: basic, username, password}}, {@code {type: headers, headers: {...}}},
+     * {@code {type: oauth}} (a member signs in in the browser when the resource first answers 401:
+     * {@link OAuthSignIn}), or {@code {type: none}} to stop sending what an earlier call set.
      */
     public void authenticate(String resourceName, Map<?, ?> auth) {
         getHandler(resourceName);
         String type = auth == null || auth.get("type") == null ? "none" : String.valueOf(auth.get("type")).toLowerCase(Locale.ROOT);
         Map<String, String> headers = new LinkedHashMap<>();
+        oauth.remove(resourceName);
         switch (type) {
             case "none" -> { }
+            case "oauth" -> {
+                Map<String, Object> settings = new LinkedHashMap<>();
+                auth.forEach((k, v) -> { if (v != null && !"type".equals(k)) settings.put(String.valueOf(k), v); });
+                oauth.put(resourceName, settings);
+            }
             case "bearer" -> headers.put("Authorization", "Bearer " + required(auth, "token", type));
             case "apikey", "api_key" -> headers.put(
                     auth.get("headerName") != null ? String.valueOf(auth.get("headerName")) : "X-API-Key",
@@ -176,20 +223,35 @@ public class ResourceContext implements AutoCloseable {
                 m.forEach((k, v) -> headers.put(String.valueOf(k), String.valueOf(v)));
             }
             default -> throw new ConfigurationException("authenticate: unknown type '" + type
-                    + "'; use bearer, apikey, basic, headers or none");
+                    + "'; use bearer, apikey, basic, headers, oauth or none");
         }
         credentials.put(resourceName, headers);
     }
 
     /** The credentials authenticate(...) set, per resource: a copy. */
     public Map<String, Map<String, String>> credentials() {
-        return new HashMap<>(credentials);
+        Map<String, Map<String, String>> copy = new HashMap<>();
+        credentials.forEach((k, v) -> copy.put(k, new LinkedHashMap<>(v)));
+        return copy;
     }
 
     /** Puts back credentials taken with {@link #credentials()}. */
     public void restoreCredentials(Map<String, Map<String, String>> saved) {
         credentials.clear();
-        credentials.putAll(saved);
+        saved.forEach((k, v) -> credentials.put(k, new LinkedHashMap<>(v)));
+    }
+
+    /** The oauth sign-ins authenticate(...) set, per resource: a copy, for a view to sign in as its source does. */
+    public Map<String, Map<String, Object>> signIns() {
+        Map<String, Map<String, Object>> copy = new HashMap<>();
+        oauth.forEach((k, v) -> copy.put(k, new LinkedHashMap<>(v)));
+        return copy;
+    }
+
+    /** Puts back sign-ins taken with {@link #signIns()}. */
+    public void restoreSignIns(Map<String, Map<String, Object>> saved) {
+        oauth.clear();
+        saved.forEach((k, v) -> oauth.put(k, new LinkedHashMap<>(v)));
     }
 
     private static String required(Map<?, ?> auth, String field, String type) {
@@ -289,7 +351,7 @@ public class ResourceContext implements AutoCloseable {
         // A run that ended without finishing its transactions (an error in the host) keeps nothing
         transactions.forEach(IconnResourceHandler::rollbackAndRelease);
         transactions.clear();
-        if (resourceManager != null) {
+        if (owner && resourceManager != null) {
             resourceManager.close();
         }
     }

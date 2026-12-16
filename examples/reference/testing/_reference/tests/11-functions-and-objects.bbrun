@@ -45,5 +45,5 @@ step "Strings anywhere fill in their expressions" {
     let path = "/orders/${id}"
     assert path == "/orders/ord_9"
     assert "${1 + 2} lines" == "3 lines"
-    assert "\${id}" == "$" + "{id}" : "a backslash keeps ${ as written"
+    assert "\${id}" == "$" + "{id}" : "a backslash keeps \${ as written"
 }

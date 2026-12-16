@@ -71,6 +71,117 @@ public class BBRun {
         }
     }
 
+    /**
+     * A session: scripts run many times, at once from many threads, on one set of resources and
+     * their connections, each run with its own variables and credentials. What a load test runs
+     * on: a client's program keeps its connections, so a load test that opened new ones for every
+     * run would time the handshakes. Each script is read and parsed once.
+     */
+    public Session session() {
+        return new Session();
+    }
+
+    /** What a run starts from: variables and credentials, those a setup left ({@link Session#setUp}). */
+    public record Start(java.util.Map<String, Object> variables, java.util.Map<String, java.util.Map<String, String>> credentials,
+                        java.util.Map<String, java.util.Map<String, Object>> signIns) {
+        public static final Start EMPTY = new Start(java.util.Map.of(), java.util.Map.of(), java.util.Map.of());
+    }
+
+    /** A setup that ran: its result, what later runs start from, and its cleanups, run by {@link #tearDown}. */
+    public static final class Setup {
+        private final ExecutionResult result;
+        private final Start start;
+        private final Interpreter interpreter;
+        private final ResourceContext resources;
+
+        private Setup(ExecutionResult result, Start start, Interpreter interpreter, ResourceContext resources) {
+            this.result = result;
+            this.start = start;
+            this.interpreter = interpreter;
+            this.resources = resources;
+        }
+
+        public ExecutionResult result() {
+            return result;
+        }
+
+        public Start start() {
+            return start;
+        }
+
+        /** Runs the setup's cleanup blocks, last registered first: null, or the first failure. */
+        public String tearDown() {
+            try {
+                return interpreter.cleanUp();
+            } finally {
+                resources.close();
+            }
+        }
+    }
+
+    public final class Session implements AutoCloseable {
+        private final ResourceContext shared = new ResourceContext(config.getEnvironment(environmentName), config.baseDir());
+        private final java.util.Map<Path, ScriptNode> parsed = new java.util.concurrent.ConcurrentHashMap<>();
+        private final DrefValidatorBridge bridge = new DrefValidatorBridge(drefRegistry);
+
+        private Session() {}
+
+        /** Reads and parses {@code script} once; a syntax error throws. */
+        public ScriptNode parse(Path script) {
+            return parsed.computeIfAbsent(script.toAbsolutePath().normalize(), p -> {
+                try {
+                    return ScriptParser.parse(Files.readString(p));
+                } catch (IOException e) {
+                    throw new java.io.UncheckedIOException("Cannot read " + p + ": " + e.getMessage(), e);
+                }
+            });
+        }
+
+        private ExecutionContext context(Path script, ResourceContext resources, org.bbrun.interpreter.ScriptOutput output, Start start) {
+            ExecutionContext ctx = new ExecutionContext(resources, bridge, mappingRegistry);
+            ctx.setScriptName(String.valueOf(script.getFileName()));
+            ctx.pushScriptDir(script.toAbsolutePath().getParent());
+            ctx.setOutput(output);
+            Start from = start != null ? start : Start.EMPTY;
+            from.variables().forEach(ctx::setVariable);
+            resources.restoreCredentials(from.credentials());
+            resources.restoreSignIns(from.signIns());
+            return ctx;
+        }
+
+        /** Runs {@code script} once on the session's connections, from {@code start} (null: nothing). */
+        public ExecutionResult execute(Path script, org.bbrun.interpreter.ScriptOutput output, Start start) {
+            ScriptNode node = parse(script);
+            ResourceContext resources = shared.view();
+            try {
+                return new Interpreter(context(script, resources, output, start)).execute(node);
+            } finally {
+                resources.close();
+            }
+        }
+
+        /**
+         * Runs a setup script once: what it leaves (its variables, the credentials and sign-ins it
+         * set) is what later runs start from; its cleanups wait for {@link Setup#tearDown}.
+         */
+        public Setup setUp(Path script, org.bbrun.interpreter.ScriptOutput output) {
+            ScriptNode node = parse(script);
+            ResourceContext resources = shared.view();
+            ExecutionContext ctx = context(script, resources, output, null);
+            Interpreter interpreter = new Interpreter(ctx);
+            interpreter.keepCleanups();
+            ExecutionResult result = interpreter.execute(node);
+            java.util.Map<String, Object> variables = new java.util.HashMap<>(ctx.getVariables());
+            variables.remove("response");
+            return new Setup(result, new Start(variables, resources.credentials(), resources.signIns()), interpreter, resources);
+        }
+
+        @Override
+        public void close() {
+            shared.close();
+        }
+    }
+
     public void validateSyntax(Path scriptPath) throws IOException {
         String content = Files.readString(scriptPath);
         ScriptParser.parse(content);

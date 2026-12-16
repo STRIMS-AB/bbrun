@@ -1,5 +1,48 @@
 # Changes
 
+## Unreleased
+
+### Strings
+
+- **A `${` that is never closed is a syntax error**, named with its line: `"${env("X")}"`,
+  whose inner `"` ends the string, used to run on as the text `${env(` and a stray name. Text
+  writes `\${`. A script that kept an unclosed `${` as text now fails to parse.
+- **`a ? b : c`** is told that bbrun has none: write `if`/`else`.
+
+### Load tests by rate
+
+- **`bbrun load --rate 100,200,400 --step 60s`** starts runs at fixed rates, step after step,
+  each run on time whatever the others are doing, and times it from when it was due. Before
+  each step the rate climbs from the step before's for `--warm-up` (10 s), not counted, so
+  that a step does not time the connections it opens. The
+  steps stop at the first that is the limit: failed runs above `--max-failed` (1 %), a p99
+  above `--max-p99` (1 s), runs not started because `--max-in-flight` (1000) were out, or
+  fewer than 90 % of the rate ended. The summary gives the highest rate held and why the
+  next was not; `--out` writes each step. Exit 0 when every step held, 1 when one was the
+  limit.
+- **`--setup <script>`** runs once before the test: its variables and credentials are what
+  every run starts from; its `cleanup` blocks run once at the end, also after Ctrl-C. A
+  failed setup stops the test, cleans up and exits 2.
+- **The runs share their connections**, as a program does: a load test no longer opens new
+  connections, and parses the script again, for every run. Each run keeps its own
+  variables and credentials.
+
+### `authenticate(r, {"type": "oauth"})`
+
+- Signs in in the browser for a service that answers 401 with where to sign in (OAuth 2.1
+  with RFC 9728, RFC 8414 and RFC 7591, as MCP servers do): PKCE, a `resource`, a loopback
+  address for the answer. The token is kept while bbrun runs and renewed with the refresh
+  token when refused. `clientId`, `clientName` and `scope` are optional.
+
+### Suites and cleanups
+
+- **A folder run leaves out the files its scripts include**, wherever they are kept: a
+  helper in `lib/` no longer runs as a script of its own and counts in the summary. Files
+  and folders starting with `_` stay left out as before.
+- **The log says each `cleanup` block as it runs** (`CLEAN cleanup of journey.bbrun line
+  12`), so a block that ran with a variable still unset (it sees the variables of the
+  moment it was registered) shows in the log.
+
 ## 1.4.0
 
 The worker answers questions asked from outside, inside your network, without running a

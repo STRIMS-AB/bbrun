@@ -1102,22 +1102,46 @@
           "name": "iterations"
         },
         {
+          "name": "maxFailed"
+        },
+        {
+          "name": "maxInFlight"
+        },
+        {
+          "name": "maxP99"
+        },
+        {
           "name": "noColor"
+        },
+        {
+          "name": "out"
         },
         {
           "name": "rampUp"
         },
         {
+          "name": "rates"
+        },
+        {
           "name": "script"
         },
         {
+          "name": "setup"
+        },
+        {
           "name": "spec"
+        },
+        {
+          "name": "step"
         },
         {
           "name": "users"
         },
         {
           "name": "verbose"
+        },
+        {
+          "name": "warmUp"
         }
       ],
       "methods": [

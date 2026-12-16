@@ -57,6 +57,23 @@ public class Interpreter {
         return context;
     }
 
+    private boolean keepCleanups;
+    /** The file an {@code include} runs now, for a cleanup to say where it was registered; null in the script itself. */
+    private String includedFile;
+
+    /**
+     * Leaves the {@code cleanup} blocks registered when {@link #execute} ends, for {@link #cleanUp}
+     * to run later: a load test's setup, whose cleanups run once the load is over.
+     */
+    public void keepCleanups() {
+        this.keepCleanups = true;
+    }
+
+    /** Runs the cleanup blocks {@link #keepCleanups} left: null, or the first failure's message. */
+    public String cleanUp() {
+        return runCleanups(false);
+    }
+
     public ExecutionResult execute(ScriptNode script) {
         boolean returned = false;
         Object value = null;
@@ -76,7 +93,7 @@ public class Interpreter {
             error = e.getMessage();
             reason = reasonOf(e);
         }
-        String cleanupError = runCleanups(error != null);
+        String cleanupError = keepCleanups ? null : runCleanups(error != null);
         context.closeSockets();
         if (error == null && cleanupError != null) {
             error = cleanupError;
@@ -153,6 +170,7 @@ public class Interpreter {
         ExecutionContext.Cleanup cleanup;
         while ((cleanup = context.popCleanup()) != null) {
             context.restore(cleanup);
+            context.getOutput().line("CLEAN", "cleanup of " + cleanup.where());
             try {
                 for (StatementNode s : cleanup.body()) executeStatement(s);
             } catch (BreakSignal | TopLevelReturnSignal ignored) {
@@ -219,10 +237,13 @@ public class Interpreter {
             throw new RuntimeException("include " + n.path() + ": " + e.getMessage(), e);
         }
         context.pushScriptDir(file.getParent());
+        String including = includedFile;
+        includedFile = String.valueOf(file.getFileName());
         try {
             defineFunctions(included.statements());
             for (StatementNode s : included.statements()) executeStatement(s);
         } finally {
+            includedFile = including;
             context.popScriptDir();
         }
     }
@@ -272,7 +293,8 @@ public class Interpreter {
         } else if (stmt instanceof StepNode n) {
             executeStep(n);
         } else if (stmt instanceof CleanupNode n) {
-            context.pushCleanup(n.body());
+            context.pushCleanup(n.body(), (includedFile != null ? includedFile
+                    : context.getScriptName() != null ? context.getScriptName() : "the script") + " line " + n.line());
         } else if (stmt instanceof IncludeNode n) {
             executeInclude(n);
         } else if (stmt instanceof ExpressionStatementNode n) {
@@ -862,7 +884,8 @@ public class Interpreter {
             case ">=" -> compare(left, right) >= 0;
             case "+" -> {
                 if (left instanceof String || right instanceof String) {
-                    yield String.valueOf(left) + String.valueOf(right);
+                    // the other side as print and ${...} write it: an object or a list as JSON
+                    yield formatOutput(left) + formatOutput(right);
                 }
                 if (left instanceof Number l && right instanceof Number r) {
                     if (isFloatingPoint(l) || isFloatingPoint(r)) {
@@ -993,6 +1016,7 @@ public class Interpreter {
         if (o instanceof Number n) return n.doubleValue() != 0;
         if (o instanceof String s) return !s.isEmpty();
         if (o instanceof Collection<?> c) return !c.isEmpty();
+        if (o instanceof Map<?, ?> m) return !m.isEmpty();
         return true;
     }
 
@@ -1052,7 +1076,7 @@ public class Interpreter {
                 i = open + 2;
                 continue;
             }
-            int close = closingBrace(text, open + 2);
+            int close = org.bbrun.parser.ScriptParser.closingBrace(text, open + 2);
             if (close < 0) {
                 out.append(text, i, text.length());
                 break;
@@ -1068,25 +1092,6 @@ public class Interpreter {
         return out.toString();
     }
 
-    /** The index of the brace that closes the one before {@code from}, skipping string literals; -1 when none does. */
-    private static int closingBrace(String text, int from) {
-        int depth = 1;
-        char quote = 0;
-        for (int i = from; i < text.length(); i++) {
-            char c = text.charAt(i);
-            if (quote != 0) {
-                if (c == '\\') i++;
-                else if (c == quote) quote = 0;
-            } else if (c == '"' || c == '\'') {
-                quote = c;
-            } else if (c == '{') {
-                depth++;
-            } else if (c == '}' && --depth == 0) {
-                return i;
-            }
-        }
-        return -1;
-    }
 
     // ========== Functions, assignment, responses and WebSockets ==========
 

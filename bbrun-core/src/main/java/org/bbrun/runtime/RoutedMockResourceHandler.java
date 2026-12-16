@@ -82,25 +82,27 @@ public class RoutedMockResourceHandler implements ResourceHandler, ResourceConte
             }
             Object data = null;
             int status = route.status() != null ? route.status() : 200;
+            Map<String, String> responseHeaders = new java.util.LinkedHashMap<>(Map.of("Content-Type", "application/json"));
             if (route.expr() != null) {
                 data = evaluateExpr(route.expr(), operation, args, customHeaders);
             } else if (route.script() != null) {
                 MockResult result = runScript(route.script(), operation, args, customHeaders);
                 status = result.status();
                 data = result.body();
+                responseHeaders.putAll(result.headers()); // respond(status, body, headers)
             } else if (route.file() != null) {
                 data = loadFile(route.file());
             } else if (route.data() != null) {
                 data = route.data();
             }
-            return new ResponseObject(status, Map.of("Content-Type", "application/json"), data, DURATION);
+            return new ResponseObject(status, responseHeaders, data, DURATION);
         }
 
         throw new RuntimeException(
                 "Mock of kind '" + kind + "' has no route for operation '" + operation + "': mocks answer only from configured routes");
     }
 
-    private record MockResult(int status, Object body) {}
+    private record MockResult(int status, Object body, Map<String, String> headers) {}
 
     private Object evaluateExpr(String expr, String op, List<Object> args, Map<String, String> headers) {
         ExecutionContext ctx = newContext(op, args, headers);
@@ -128,9 +130,9 @@ public class RoutedMockResourceHandler implements ResourceHandler, ResourceConte
         }
         MockResponseSink sink = ctx.getMockSink();
         if (sink.isResponded()) {
-            return new MockResult(sink.getStatus(), sink.getBody());
+            return new MockResult(sink.getStatus(), sink.getBody(), sink.getHeaders());
         }
-        return new MockResult(200, null);
+        return new MockResult(200, null, Map.of());
     }
 
     /**
