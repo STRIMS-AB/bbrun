@@ -61,7 +61,7 @@ yours.
    ```
 
    ```text
-   2026-12-02T16:35:26Z [dc1-worker-1] bbrun 1.4.0: runs of pool dc1 at https://srun.dev/acme/prd/api, 2 at a time
+   2026-12-02T16:35:26Z [dc1-worker-1] bbrun 1.5.0: runs of pool dc1 at https://srun.dev/acme/prd/api, 2 at a time
    2026-12-02T16:35:26Z [dc1-worker-1] resources of /etc/bbrun/bbrun.yaml (production): ledger, stock
    2026-12-02T16:35:26Z [dc1-worker-1] scripts read no files and no environment variables
    ```
@@ -461,7 +461,7 @@ The other task a worker knows is `describe`:
 The run ends `succeeded`, with these outputs:
 
 ```json
-{"version": "bbrun/1.4.0", "kfig": true,
+{"version": "bbrun/1.5.0", "kfig": true,
  "queries": [{"name": "erp_health", "kind": "http"},
              {"name": "orders_rows", "kind": "database"}]}
 ```
