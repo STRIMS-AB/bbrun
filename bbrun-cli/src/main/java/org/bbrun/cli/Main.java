@@ -48,7 +48,7 @@ import java.util.concurrent.atomic.AtomicReference;
 public class Main implements Callable<Integer> {
 
     /** The version this build is: what `bbrun --version` says, and the tag of its release. */
-    static final String VERSION = "1.5.0";
+    static final String VERSION = "1.5.1";
 
     @Parameters(arity = "0..*", description = "Script files or folders to execute (as 'run')")
     private java.util.List<Path> defaultScripts = new java.util.ArrayList<>();
@@ -94,7 +94,7 @@ public class Main implements Callable<Integer> {
 
     @Command(name = "run", description = "Execute BBRun scripts: files, or folders of .bbrun files (a suite, with a summary)")
     public static class RunCommand implements Callable<Integer> {
-        @Parameters(arity = "1..*", description = "Script files (.bbrun) or folders; in a folder, files and folders whose name starts with _ are left out")
+        @Parameters(arity = "1..*", description = "Script files (.bbrun) or folders; in a folder, names starting with _, folders named mocks, and files included by another script in the run are left out")
         java.util.List<Path> scripts = new java.util.ArrayList<>();
 
         @Option(names = { "-e", "--env" }, description = "Active environment name")
@@ -377,13 +377,13 @@ public class Main implements Callable<Integer> {
         @Option(names = { "--setup" }, description = "Script run once before: its variables and sign-ins are what every run starts from, its cleanups run once at the end")
         Path setup;
 
-        @Option(names = { "--rate" }, split = ",", description = "Runs a second, one step after the other, e.g. 50,100,200 (instead of --users)")
+        @Option(names = { "--rate" }, split = ",", description = "Runs per second, one step after the other, e.g. 50,100,200 (instead of --users)")
         List<Integer> rates;
 
         @Option(names = { "--step" }, description = "How long each rate runs, e.g. 60s (default: 60s)")
         String step;
 
-        @Option(names = { "--warm-up" }, description = "Before each step, the rate climbs from the step before's for this long, not counted, e.g. 10s (default: 10s)")
+        @Option(names = { "--warm-up" }, description = "Before each step, the rate climbs from the previous step's for this long, not counted, e.g. 10s (default: 10s)")
         String warmUp;
 
         @Option(names = { "--max-p99" }, description = "A step whose p99 passes this is the limit, e.g. 500ms (default: 1s)")
@@ -392,7 +392,7 @@ public class Main implements Callable<Integer> {
         @Option(names = { "--max-failed" }, description = "A step with more failed runs than this percentage is the limit (default: 1)")
         Double maxFailed;
 
-        @Option(names = { "--max-in-flight" }, description = "Runs out at once at most; a run due above it is not started and counted (default: 10000)")
+        @Option(names = { "--max-in-flight" }, description = "Runs out at once at most; a run due above it is not started and counted (default: 1000)")
         Integer maxInFlight;
 
         @Option(names = { "--no-color" }, description = "Disable colored output")

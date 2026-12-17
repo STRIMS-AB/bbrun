@@ -50,7 +50,7 @@ public class WorkerCommand implements Callable<Integer> {
 
     static final String KEY_VARIABLE = "BBRUN_WORKER_KEY";
 
-    @Parameters(index = "0", paramLabel = "<address>", description = "srun's API address for the project's environment: https://srun.dev/<project>/<environment>/api")
+    @Parameters(index = "0", paramLabel = "<address>", description = "srun's API address for the project's environment, e.g. https://00042.srun.dev/<project>/<environment>/api (00042 is your organization's number)")
     String address;
 
     @Option(names = { "--pool" }, required = true, description = "The pool whose runs this worker takes: the one its jobs name")
@@ -74,7 +74,7 @@ public class WorkerCommand implements Callable<Integer> {
     @Option(names = { "-e", "--env" }, description = "Active environment name: the resources scripts reach")
     String environment;
 
-    @Option(names = { "--kfig" }, paramLabel = "<address>", description = "kfig's API address for the project's environment: https://kfig.dev/<project>/<environment>/api. A call that names resources by their keys in kfig gets them from there, a database read-only, and a query that names a key of kfig is answered from it (default: the worker takes nothing from kfig)")
+    @Option(names = { "--kfig" }, paramLabel = "<address>", description = "kfig's API address for the project's environment, e.g. https://00042.kfig.dev/<project>/<environment>/api (00042 is your organization's number). A call that names resources by their keys in kfig gets them from there, a database read-only, and a query that names a key of kfig is answered from it (default: the worker takes nothing from kfig)")
     String kfig;
 
     @Option(names = { "--no-scripts" }, description = "Run no script: the worker answers tasks only, the queries its bbrun.yaml keeps (queries) and, with --kfig, those that name a key of kfig (default: it runs the scripts of its runs)")

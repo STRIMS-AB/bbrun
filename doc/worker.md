@@ -57,11 +57,11 @@ yours.
    under API) and the pool its jobs name:
 
    ```bash
-   bbrun worker https://srun.dev/acme/prd/api --pool dc1 --key-file /etc/bbrun/worker.key
+   bbrun worker https://00042.srun.dev/acme/prd/api --pool dc1 --key-file /etc/bbrun/worker.key
    ```
 
    ```text
-   2026-12-02T16:35:26Z [dc1-worker-1] bbrun 1.5.0: runs of pool dc1 at https://srun.dev/acme/prd/api, 2 at a time
+   2026-12-02T16:35:26Z [dc1-worker-1] bbrun 1.5.1: runs of pool dc1 at https://00042.srun.dev/acme/prd/api, 2 at a time
    2026-12-02T16:35:26Z [dc1-worker-1] resources of /etc/bbrun/bbrun.yaml (production): ledger, stock
    2026-12-02T16:35:26Z [dc1-worker-1] scripts read no files and no environment variables
    ```
@@ -79,14 +79,14 @@ yours.
 
 | Option | Default | |
 | --- | --- | --- |
-| `<address>` | | srun's API address: `https://srun.dev/<project>/<environment>/api`. `https` only (`http` for `localhost`, for tests). |
+| `<address>` | | srun's API address: `https://00042.srun.dev/<project>/<environment>/api` (put your organization's number in place of `00042`, as srun's dashboard shows it; the bare host is Strims' own organization). `https` only (`http` for `localhost` and `127.0.0.1`, for tests). |
 | `--pool <pool>` | | The pool whose runs it takes. Required. |
 | `--zone <zone>` | none | The project zone it runs in: it also takes the runs of jobs that name that zone. |
 | `--name <name>` | the host name | This instance's name, as srun shows it. |
 | `--slots <n>` | 2 | How many runs at a time, 1 to 64. |
 | `--key-file <file>` | `BBRUN_WORKER_KEY` | The file that holds the key, readable by its owner only (`chmod 600`). Without it the key is the environment variable `BBRUN_WORKER_KEY`. Never an argument: a process list shows arguments. |
 | `-c <file>`, `-e <environment>` | `bbrun.yaml` here, its default environment | The configuration and the environment whose resources scripts reach, and whose queries the worker keeps. |
-| `--kfig <address>` | nothing from kfig | kfig's API address for the same environment: `https://kfig.dev/<project>/<environment>/api`, `https` only. A call that names resources by their keys in kfig gets them from there ([Resources declared in kfig](#resources-declared-in-kfig)), and a query that names a key of kfig is answered ([Queries](#queries)). |
+| `--kfig <address>` | nothing from kfig | kfig's API address for the same environment: `https://00042.kfig.dev/<project>/<environment>/api` (put your organization's number in place of `00042`), `https` only (`http` for `localhost` and `127.0.0.1`, for tests). A call that names resources by their keys in kfig gets them from there ([Resources declared in kfig](#resources-declared-in-kfig)), and a query that names a key of kfig is answered ([Queries](#queries)). |
 | `--no-scripts` | it runs scripts | The worker runs no script: it answers tasks only, which are queries ([A worker that runs no script](#a-worker-that-runs-no-script)). |
 | `--allow-files <folder>` | no files | Scripts read files in this folder and below. |
 | `--allow-env <NAME>,…` | none | Environment variables scripts read with `env()`. |
@@ -98,7 +98,7 @@ yours.
 [Service]
 User=bbrun-worker
 WorkingDirectory=/etc/bbrun
-ExecStart=/usr/local/bin/bbrun worker https://srun.dev/acme/prd/api --pool dc1 --key-file /etc/bbrun/worker.key
+ExecStart=/usr/local/bin/bbrun worker https://00042.srun.dev/acme/prd/api --pool dc1 --key-file /etc/bbrun/worker.key
 Restart=always
 NoNewPrivileges=true
 ```
@@ -119,7 +119,7 @@ IntegrationEngine engine = IntegrationEngine.fromConfig(Path.of("bbrun.yaml"))
         .service("orders", orders)             // your own Java, callable from scripts
         .build();
 
-Worker worker = Worker.at("https://srun.dev/acme/prd/api")
+Worker worker = Worker.at("https://00042.srun.dev/acme/prd/api")
         .key(key)
         .pool("dc1")
         .slots(4)
@@ -199,12 +199,12 @@ A worker takes resources from kfig only when it is started with kfig's API addre
 same project and environment as srun's:
 
 ```bash
-bbrun worker https://srun.dev/acme/prd/api --pool dc1 --key-file /etc/bbrun/worker.key \
-  --kfig https://kfig.dev/acme/prd/api
+bbrun worker https://00042.srun.dev/acme/prd/api --pool dc1 --key-file /etc/bbrun/worker.key \
+  --kfig https://00042.kfig.dev/acme/prd/api
 ```
 
 ```text
-2026-12-04T10:12:07Z [dc1-worker-1] resources of kfig at https://kfig.dev/acme/prd/api for the runs that name them; a database of kfig is only read
+2026-12-04T10:12:07Z [dc1-worker-1] resources of kfig at https://00042.kfig.dev/acme/prd/api for the runs that name them; a database of kfig is only read
 ```
 
 For each name of the call, in this order:
@@ -447,7 +447,7 @@ query: 1 row, 2 fields
 
 ```text
 erp_health: a query this worker keeps, of an HTTP service
-query: GET answered 200, 1 field
+query: GET answered 200, 2 fields
 ```
 
 ### What a worker says of itself
@@ -461,7 +461,7 @@ The other task a worker knows is `describe`:
 The run ends `succeeded`, with these outputs:
 
 ```json
-{"version": "bbrun/1.5.0", "kfig": true,
+{"version": "bbrun/1.5.1", "kfig": true,
  "queries": [{"name": "erp_health", "kind": "http"},
              {"name": "orders_rows", "kind": "database"}]}
 ```
@@ -484,7 +484,7 @@ A worker given a `Task` in Java answers neither task itself: its `Task` gets eve
 Started with `--no-scripts`, a worker answers tasks and runs nothing else:
 
 ```bash
-bbrun worker https://srun.dev/acme/prd/api --pool dc1 --key-file /etc/bbrun/worker.key --no-scripts
+bbrun worker https://00042.srun.dev/acme/prd/api --pool dc1 --key-file /etc/bbrun/worker.key --no-scripts
 ```
 
 ```text
@@ -545,10 +545,14 @@ worker a script reaches:
 - the files under `--allow-files`, and the variables of `--allow-env`: by default none.
 
 It cannot read another file (`bbrun.yaml` and the key file included: the worker refuses a
-folder that holds them), read another environment variable, run a program, or call an
-address that is not a resource. So what a job's author can do inside your network is what
-the resources of `bbrun.yaml` allow: list only what jobs need, with accounts that can do
-only what jobs need. With `--kfig`, it is also what the services declared in kfig allow.
+folder that holds them), read another environment variable, or run a program. Note that if
+the worker has any HTTP resource, a script can still pass a full URL (such as
+`api.get("https://…")`) — bbrun strips the resource's credentials and headers (its configured
+`auth`, `headers`, and `authenticate(...)`) for any address off the resource's own origin
+(same scheme, host and port), but still sends the request (so it is not a network firewall).
+List only the resources jobs need, with accounts that can do only what jobs need, and run
+the worker on a machine or network that can reach only what scripts may reach. With
+`--kfig`, a script can also reach the services declared in kfig that a call names.
 
 A worker started with `--no-scripts` runs no script at all: it answers tasks, which are
 [queries](#queries), each one read answered with numbers.
@@ -564,6 +568,7 @@ key in the `X-API-Key` header:
 | `POST /runs/{id}/logs` | while a run runs | The run's log: what the script prints, its goals and steps, each call to a resource (name, operation, path, status, time; not bodies, not headers), and when it fails, bbrun's account of the failure. One such call stays open to hear a cancel at once. |
 | `POST /runs/{id}/done` | at the end | `succeeded` or `failed`, a one-line summary, the value returned (64 KiB at most; 1 MiB for a call), the error, and the status and headers the script set. For a query: its report, the names, types and numbers of its fields, or one sentence of error. For `describe`: the worker's version, whether it reads kfig, and the names and kinds of the queries it keeps. |
 | `GET /values/<scope>/<key>`, to kfig | with `--kfig`, when a call names a resource the worker does not have, or a query names one; a key that was read is not asked again for a minute | The key's name and the worker's key, nothing else. |
+| `DELETE /workers/<name>` | on stop (`SIGTERM` or `Worker.stop()`) | The worker's name in the path and the worker's key, so srun stops handing it runs and answers open `POST /runs/next` calls with `[]`. |
 
 The script decides what leaves: what it prints or returns is kept by srun and shown to
 the project's members. Paths are logged, so keep secrets out of paths and query strings.

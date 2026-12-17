@@ -1,4 +1,4 @@
-# BBRun Scripting Language
+# bbrun scripting language
 
 BBRun is a small, domain-specific scripting language for integration testing and
 automation against resource abstractions with optional DRef model validation.
@@ -25,12 +25,12 @@ bbrun models -c bbrun.yaml                        # list DRef models
 bbrun envs -c bbrun.yaml                          # list environments/resources
 ```
 
-Every script reports a `SUCCESS`/`FAILURE` summary with assertion counts, the
+Every script reports a `SUCCESS`/`FAILED` summary with assertion counts, the
 number of requests performed and its steps. `print` output goes to the console.
 
 A script's calls run one after another, never two at the same time; an open
 [WebSocket](#websockets) keeps receiving meanwhile. To make calls at the same time,
-`bbrun load script.bbrun --users 20` runs the script as twenty users at once.
+`bbrun load script.bbrun --users 20 --duration 30s` runs the script as twenty users at once.
 
 Given folders, or more than one file, `bbrun run` runs a suite: each script in
 name order (in a folder, files and folders whose name starts with `_` are left
@@ -97,8 +97,9 @@ latest lines (`dropped()` counts the older ones).
 Numbers are stored as Java `long` when whole and `double` otherwise; arithmetic
 follows Java semantics (`5 / 2` is `2.5`, `5 == 5.0` is `true`).
 
-Objects and arrays are JSON-ish: object keys are quoted strings (`"key"`), values
-are expressions. Trailing commas are allowed.
+Objects and arrays are JSON-ish: object keys may be quoted strings (`"key"`) or unquoted
+identifiers (including keywords such as `to`), values are expressions. Trailing commas are
+allowed.
 
 ### Strings and expressions inside them
 
@@ -277,11 +278,12 @@ print "  x  ".trim()               // "x"
 | `es256KeyPair()` | a new P-256 key pair: `privateKey` (PKCS#8 PEM), `publicKey` (X.509 PEM), and the public point base64url as `x`, `y` (a JWK's) and `point` (uncompressed, `04 ‖ x ‖ y`) |
 | `es256Sign(privateKey, text)` | ECDSA P-256 with SHA-256 of the text, as `r ‖ s` (64 bytes, JWS's ES256), base64url without padding: a request a device or a webhook signs |
 
-Paths given to `file`, `readText`, `readJson`, `readCsv` and `include` are relative
+| `respond(status, body)` / `respond(status, body, headers)` | **mock handler scripts only**: sets the mock response (see below); `return <expr>` is the simpler status-200 form |
+
+Paths given to `file`, `bytes`, `readText`, `readJson`, `readCsv` and `include` are relative
 to the folder of the script that names them. An unknown function is an error. A Java host may
 limit what `env` answers and where files are read from, or turn files off
 ([embedding](embedding.md#scripts-the-host-did-not-write)).
-| `respond(status, body)` / `respond(status, body, headers)` | **mock handler scripts only**: sets the mock response (see below); `return <expr>` is the simpler status-200 form |
 
 ## Statements
 
@@ -335,7 +337,9 @@ files.get(address)                              // no credentials: another origi
 
 #### Non-HTTP resources
 
-`file`, `queue` and `email` resources exist only in-process. A `sql` resource is
+A `file` resource reads and writes a local folder on disk (`dir`). `queue` and `email`
+resources run in-process by default (an in-memory queue and an in-memory outbox), or connect
+to a real broker or mail server when given an `engine` and a connector library. A `sql` resource is
 a real database when the environment names its `engine` (`postgresql`, `mysql`,
 `mariadb`, `sqlserver`, `oracle`, `h2`) with `host`, `port` and `database`, and an
 embedded H2 database made from `data` when it does not. All arguments are evaluated
@@ -355,8 +359,8 @@ resources:
 // file — paths are relative to the resource's `dir`
 let doc = fileStore.get("reports/daily.json")     // {exists, content, error}
 fileStore.put("reports/daily.json", { "day": "…" }) // persists JSON (or raw text)
-assert fileStore.list("reports").length == 1       // array of {name, path, size}
-fileStore.delete("reports/daily.json")             // status 200 / 404
+assert fileStore.list("reports").length == 1       // array of {path, type, size}
+fileStore.delete("reports/daily.json")             // status 200; body {deleted, path}
 
 // sql — values through ? marks, never into the SQL text
 let rows = ordersDb.query("select * from orders where status = ?", ["pending"])
@@ -367,8 +371,8 @@ assert res.affectedRows == 1
 
 // queue — in-memory FIFO, shared per resource name for a run
 jobsQueue.send({ "job": "invoice_1550", "amount": 1550 })
-let job = jobsQueue.receive()      // {status: 200, body: <payload>} or status 204 when empty
-assert job.status == 200
+let job = jobsQueue.receive()      // payload (response.body), or null when empty
+assert response.status == 200      // 200 with a payload, 204 when empty
 jobsQueue.peek()                   // next head without consuming
 
 // email — in-memory outbox sink, `from` defaults to the config `from`
@@ -377,13 +381,12 @@ assert ack.accepted == true
 assert mailSender.outbox()[0].subject == "Daily report ready"
 ```
 
-The `sql` handler supports a small, self-contained SQL subset over named
-tables: `create table`, `insert into <t> [(cols)] values (...)`, `select
-[<cols> | *] from <t> [where …] [order by <col> asc|desc] [limit <n>]`, `update
-<t> set <col> = <expr>, … [where …]`, `delete from <t> [where …]`. The `where`
-clause combines conditions with `and`/`or` and supports `=`, `!=`, `<>`, `<`,
-`>`, `<=`, `>=`, `in (…)`, `like 'p%'`, and `is [not] null`. Unknown operations
-and unknown table `select`s fail loudly.
+Without an `engine`, a `sql` resource runs an in-memory embedded H2 database created from
+`data` (each table's columns come from its first row) and discarded when the run ends. It
+speaks H2's SQL, which is close to standard SQL; statements specific to another engine run
+only on that engine. `query` refuses statements that change rows (unless they return rows,
+such as `insert … returning`), and `execute` refuses `select` and other row-returning
+statements. Unknown operations and unknown table `select`s fail loudly.
 
 ### Typed declaration
 
@@ -497,9 +500,9 @@ authenticate(api, { "type": "bearer", "token": response.body.accessToken })
 api.get("/me")
 ```
 
-`{"type": "oauth"}` signs in in the browser, for a service that says where (OAuth 2.1, as
+`{"type": "oauth"}` opens a browser to sign in, for a service that says where (OAuth 2.1, as
 for an MCP server): the first call it answers 401 with `WWW-Authenticate` opens the sign-in
-page, and the call goes again with the token got. bbrun finds the authorization server
+page, and the call goes again with the token it received. bbrun finds the authorization server
 (RFC 9728, RFC 8414), registers a client (RFC 7591) unless `clientId` names one, signs in
 with PKCE and a `resource`, and keeps the token while it runs, renewed when refused.
 `clientName` names the client registered; `scope` asks for a scope.
@@ -642,7 +645,7 @@ if response.status == 200 {
 } else if response.status == 201 {
     print "created"
 } else {
-    warn true : "unexpected status"
+    warn false : "unexpected status"
 }
 ```
 
@@ -775,8 +778,8 @@ Every resource dispatch updates the implicit `response` variable:
 An answer that was not bytes on a wire (a mock's, a database's) has the bytes of its
 body as text (or JSON).
 
-A mock resource answers from optional configured `routes` (see `README.md` §5,
-"Mock Routes"): `verb + path` — with `{param}` placeholders — mapped to a response
+A mock resource answers from optional configured `routes` (see
+[Mocks](https://bbrun.org/docs/configuration.html#mocks)): `verb + path` — with `{param}` placeholders — mapped to a response
 from `data`, `file`, `expr` or `script`:
 
 - `data` / `file` are static (literal YAML or a JSON fixture).
@@ -805,7 +808,7 @@ See `examples/reference/testing/_reference/tests/10-mocks-of-non-http.bbrun`.
 
 ## Mappings & resources
 
-See `README.md` §5 for the full concept. In short:
+See [Models and mappings](https://bbrun.org/docs/models.html) for the full guide. In short:
 
 - A resource is bound to a model by naming the mapping that translates its inbound
   shape into **our domain models** — models live in domains (e.g. the multi-model
@@ -889,7 +892,7 @@ expression      : primary
 
 Reserved words: `let`, `map`, `using`, `validate`, `as`, `assert`, `warn`,
 `print`, `if`, `else`, `for`, `in`, `break`, `return`, `abort`, `true`, `false`,
-`null`, `matches`, `contains`, `not`, `and`, `or`, `get`, `post`, `put`,
+`null`, `is`, `matches`, `contains`, `not`, `and`, `or`, `get`, `post`, `put`,
 `patch`, `delete`, `to`, `goal`, `step`, `cleanup`, `include`, `function`. None of
 them names a variable, a loop variable, a parameter or a function: `for get in list` fails
 with `'get' is a reserved word`.

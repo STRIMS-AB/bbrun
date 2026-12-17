@@ -29,8 +29,8 @@
       },
       "Money": { "type": "Number", "rules": [{ "type": "precision", "param": 2 }] },
       "Quantity": {
-        "type": "Number",
-        "rules": [{ "type": "integer" }, { "type": "greaterThanOrEqual", "param": 0 }]
+        "type": "Integer",
+        "rules": [{ "type": "greaterThanOrEqual", "param": 0 }]
       },
       "Timestamp": { "type": "DateTime" }
     }

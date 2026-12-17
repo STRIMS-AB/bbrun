@@ -1,5 +1,10 @@
 # Changes
 
+## 1.5.1
+
+- **CLI help fixes**: corrected `bbrun load --max-in-flight` default from `10000` to `1000`, noted skipped `mocks/` folders and included files in `bbrun run --help`, used org-prefixed example URLs in `bbrun worker --help`, and tightened load wording (`runs per second`).
+- **Docs, examples, and metadata**: updated POM `organizationUrl` to `https://strims.com`, replaced the removed `integer` rule in `examples/reference/domain.json` with `Integer`, added install instructions to `README.md`, and corrected examples and tables across `doc/`.
+
 ## 1.5.0
 
 ### Strings
@@ -13,10 +18,10 @@
 
 - **`bbrun load --rate 100,200,400 --step 60s`** starts runs at fixed rates, step after step,
   each run on time whatever the others are doing, and times it from when it was due. Before
-  each step the rate climbs from the step before's for `--warm-up` (10 s), not counted, so
+  each step the rate climbs from the previous step's for `--warm-up` (10 s), not counted, so
   that a step does not time the connections it opens. The
   steps stop at the first that is the limit: failed runs above `--max-failed` (1 %), a p99
-  above `--max-p99` (1 s), runs not started because `--max-in-flight` (1000) were out, or
+  above `--max-p99` (1 s), more than 1 % of attempted runs not started because `--max-in-flight` (1000) were out, or
   fewer than 90 % of the rate ended. The summary gives the highest rate held and why the
   next was not; `--out` writes each step. Exit 0 when every step held, 1 when one was the
   limit.
@@ -29,7 +34,7 @@
 
 ### `authenticate(r, {"type": "oauth"})`
 
-- Signs in in the browser for a service that answers 401 with where to sign in (OAuth 2.1
+- Opens a browser to sign in for a service that answers 401 with where to sign in (OAuth 2.1
   with RFC 9728, RFC 8414 and RFC 7591, as MCP servers do): PKCE, a `resource`, a loopback
   address for the answer. The token is kept while bbrun runs and renewed with the refresh
   token when refused. `clientId`, `clientName` and `scope` are optional.
@@ -59,7 +64,7 @@ script. Everything is described in [doc/worker.md](doc/worker.md).
 - A query is **written in the payload**, on a resource of kfig (only with `--kfig`):
   `{"resource", "select"}` for a database (one SELECT that returns one row), or
   `{"resource", "get", "fields": [{"name", "path"}]}` for an HTTP service (the status is
-  the first field, then the numbers read of the JSON answer).
+  the first field, then the numbers read from the JSON answer).
 - Or the worker **keeps** it: `queries:` in `bbrun.yaml`, at the top or per environment,
   each with `resource` and `select` or `get`. The payload then only names it: `{"name"}`.
   The statement never leaves the machine.

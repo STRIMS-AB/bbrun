@@ -14,11 +14,11 @@ This page is the Java side.
 <dependency>
     <groupId>org.bbrun</groupId>
     <artifactId>bbrun-core</artifactId>
-    <version>1.5.0</version>
+    <version>1.5.1</version>
 </dependency>
 ```
 
-With Gradle: `implementation 'org.bbrun:bbrun-core:1.5.0'`. To use a build of your own,
+With Gradle: `implementation 'org.bbrun:bbrun-core:1.5.1'`. To use a build of your own,
 `./gradlew :bbrun-core:publishToMavenLocal` puts it in your local Maven repository.
 
 ## A script is a function
@@ -192,7 +192,33 @@ IntegrationEngine.create()
 ```
 
 An HTTP resource takes `header`, `authBearer`, `authBasic`, `authApiKey` or `authOAuth2`.
-The engine runs in the default environment of the file it was given.
+The engine runs in the default environment of the file it was given unless
+`.environment(...)` overrides it.
+
+### Resources for one run
+
+A host that learns which resources a run needs when the run arrives can pass them to the
+five-argument overload of `execute` (which takes the script source as a `String`, not a
+`Path`):
+
+```java
+// org.bbrun.IntegrationEngine
+ExecutionResult execute(
+        String script,
+        Map<String, Object> request,
+        Map<String, Object> context,
+        ScriptOutput output,
+        Collection<ResourceDefinition> resources)
+```
+
+- Those resources are added alongside the engine's own for that single run only (`null` or
+  an empty collection adds none); the next run does not see them. Passing a name the engine
+  already has (as a configured resource or host service) throws `ConfigurationException`.
+  Check `engine.hasResource(name)` first if you need to avoid collisions.
+- Any database in `resources` joins the run's transactions like any other. Call
+  `ResourceDefinition.asReadOnly()` for a database scripts may only read: `execute` and
+  row-changing `query` statements are refused, the JDBC connection is opened read-only
+  (`setReadOnly(true)`), and the run's transaction on it is rolled back when the run ends.
 
 ## Services of the host
 
@@ -231,7 +257,7 @@ assert limit == 500
 ## Scripts the host did not write
 
 A script sees more than its resources unless the host says otherwise: `env(name)` reads
-the process environment, and `file`, `readText`, `readJson`, `readCsv` and `include` read
+the process environment, and `file`, `bytes`, `readText`, `readJson`, `readCsv` and `include` read
 any path the process can read. That suits a script the service's own team wrote. A host
 that runs scripts of others (its customers, the users of a platform) narrows both when it
 builds the engine:
@@ -248,7 +274,7 @@ IntegrationEngine engine = IntegrationEngine.create()
 | --- | --- |
 | `env(Map<String, String>)` | `env(name)` answers the map's value, or its default. The process environment is never read; `Map.of()` leaves the default only. |
 | `files(Path)` | Files are read from the folder and below, and relative paths start there. A path that leaves it (`..`, an absolute path, a link that leads out) fails the script with `… is outside the folder scripts read files from here`. |
-| `noFiles()` | No file is read: the five fail with `scripts read no files here`. |
+| `noFiles()` | No file is read: the six fail with `scripts read no files here`. |
 
 The scripts of a mock resource's routes see the same as the script that calls them. A
 script has no statement to run a program or to open a connection of its own: with these
@@ -259,7 +285,9 @@ its own network, builds its engine this way: see [A worker](worker.md).
 
 ## Following a run
 
-A fourth argument of `execute` says where the lines of the log go while the script runs:
+A fourth argument of `execute` says where the lines of the log go while the script runs.
+This overload takes the script source as a `String`, not a `Path` (read a file with
+`Files.readString(path)` first):
 
 ```java
 LogCollector log = new LogCollector();
@@ -275,7 +303,7 @@ ExecutionResult result = engine.execute(script, request, context,
 | `ScriptOutput.both(…)` | to several outputs |
 | `ScriptOutput.NONE` | nowhere |
 
-The levels are those of the command's log: `GOAL`, `STEP`, `INFO`, `WARN`, `CALL`, then
+The levels are those of the command's log: `GOAL`, `STEP`, `INFO`, `WARN`, `CALL`, `CLEAN`, then
 `DONE` or `ERROR`.
 
 To stop a run, interrupt the thread that called `execute`. The script stops before its

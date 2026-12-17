@@ -139,7 +139,7 @@ Object order = result.value();          // maps, lists and plain values, ready t
 
 | Resource | In `bbrun.yaml` | Operations |
 | --- | --- | --- |
-| HTTP API | `baseUrl: "https://…"`, with bearer, basic, API key or OAuth2 credentials | `get` `post` `put` `patch` `delete` |
+| HTTP API | `baseUrl: "https://…"`, with bearer, basic, API key or OAuth2 credentials | `get` `post` `put` `patch` `delete` `websocket` |
 | Mock | `type: mock`, routes in `mocks/<name>.yaml` | those of what it stands for |
 | Database | `type: sql`, with `engine: postgresql` (or `sqlserver`, `h2`; `mysql`, `mariadb`, `oracle` with their driver in `libraries`), `host`, `port`, `database`; without an engine, an embedded database made from `data` | `query` `execute`, values through `?` |
 | Queue | `type: queue` | `send` `receive` `peek` |
@@ -172,6 +172,32 @@ by itself, with the jars installed beside it.
   answer into your own shape: `Product product = response.body`.
   → [Models and mappings](https://bbrun.org/docs/models.html)
 
+## Install
+
+bbrun is a single executable and needs no Java on the machine (Java 21 or later is only
+needed if `bbrun.yaml` lists `libraries:`).
+
+**macOS and Linux, with Homebrew:**
+
+```bash
+brew install STRIMS-AB/tap/bbrun
+```
+
+**macOS and Linux, from a GitHub Release:**
+
+Download `bbrun-<version>-<platform>.tar.gz` from
+[GitHub Releases](https://github.com/STRIMS-AB/bbrun/releases), unpack it into a folder,
+and symlink `bbrun` into your `PATH` so `lib/` stays beside it (required if a project uses
+`libraries:`):
+
+```bash
+sudo mkdir -p /usr/local/lib/bbrun
+curl -fsSL https://github.com/STRIMS-AB/bbrun/releases/download/v1.5.1/bbrun-1.5.1-linux-x64.tar.gz \
+  | sudo tar -xz -C /usr/local/lib/bbrun
+sudo ln -sf /usr/local/lib/bbrun/bbrun /usr/local/bin/bbrun
+bbrun --version
+```
+
 ## Build and try
 
 bbrun needs **Java 21 or later**.
@@ -192,7 +218,7 @@ as it is. A version of one of them installed in your local Maven repository is u
 machine it is built on, which starts in a few milliseconds and needs no Java to run.
 
 ```bash
-sdk install java 25.5.5.0+3-graalce      # any GraalVM with native-image; sdkman is one way
+sdk install java <version>-graalce       # pick a version from 'sdk list java'; any GraalVM with native-image works
 dist/native.sh --check                   # builds, then runs the examples with the executable
 ```
 
@@ -225,8 +251,8 @@ Summary
 ✔ 3 passed, 0 failed, 3 scripts
 ```
 
-With the `bbrun` command installed, `bbrun init shop` writes the same project into a new
-folder. A script that needs no service at all is in [`examples/quickstart`](examples/quickstart):
+A script that needs no service at all is in [`examples/quickstart`](examples/quickstart) —
+with the `bbrun` command installed, `bbrun init shop` writes that project into a new folder:
 
 ```bash
 cd examples/quickstart
@@ -244,7 +270,7 @@ cd examples/quickstart
 | `bbrun run <files or folders>` | runs a suite, prints a summary, exits 1 when a script failed |
 | `bbrun libraries` | lists what each of `libraries` adds (a driver, a connector), fetching what is missing |
 | `bbrun load <script> --users <n> --iterations <n>` | runs the script as a load test (`--duration`, `--ramp-up`), timing each call on its own; `--out <file>` writes the result as JSON |
-| `bbrun load <script> --setup <script> --rate <n,n,…> --step <time>` | runs a second, step after step, each after a `--warm-up`, until one is the limit (`--max-p99`, `--max-failed`); the setup runs once, its cleanups at the end |
+| `bbrun load <script> --setup <script> --rate <n,n,…> --step <time>` | runs per second, step after step, each after a `--warm-up`, until one is the limit (`--max-p99`, `--max-failed`); the setup runs once, its cleanups at the end |
 | `bbrun validate <script>` | reads a script without running it |
 | `bbrun envs` | lists the environments and their resources |
 | `bbrun models` | lists the models of the DRef domain document |
@@ -262,8 +288,11 @@ are due, runs each job's script against the resources of the local `bbrun.yaml`,
 back the log and the result. Every call goes out; nothing listens.
 
 ```bash
-bbrun worker https://srun.dev/acme/prd/api --pool dc1 --key-file worker.key
+bbrun worker https://00042.srun.dev/acme/prd/api --pool dc1 --key-file worker.key
 ```
+
+Put your organization's number in place of `00042` (as srun's dashboard shows it; the bare
+host is Strims' own organization).
 
 Scripts that come from srun see the resources and nothing else of the machine: no file,
 no environment variable, unless `--allow-files` and `--allow-env` open some. With
@@ -287,7 +316,7 @@ scripts, and sends the log where the host wants it.
 <dependency>
     <groupId>org.bbrun</groupId>
     <artifactId>bbrun-core</artifactId>
-    <version>1.5.0</version>
+    <version>1.5.1</version>
 </dependency>
 ```
 
@@ -323,9 +352,10 @@ and `org.bbrun:bbrun-core` on Maven Central. One tag starts both.
    key).
 2. iconn, regl and DRef are on Maven Central in the versions of `gradle.properties`:
    GitHub builds the executables and `bbrun-core` with them.
-3. Set the version (`version` in `build.gradle`, and the one the command reports in
-   `bbrun-cli/.../Main.java`), commit, and push a tag of the same version:
-   `git tag v1.5.0 && git push origin v1.5.0`.
+3. Set the version (`version` in `build.gradle`, the one the command reports in
+   `bbrun-cli/.../Main.java`, and the version references in `README.md`, `doc/embedding.md`,
+   `doc/worker.md`, and `bbrun-dot-org`), commit, and push a tag of the same version:
+   `git tag v1.5.1 && git push origin v1.5.1`.
 4. `.github/workflows/release.yml` builds the executable on each platform, runs the
    examples with it (`dist/native.sh --check`), and publishes the GitHub release with
    `bbrun-<version>-<platform>.tar.gz`, `checksums.txt` and `bbrun.rb`. It stops if the
@@ -357,4 +387,4 @@ concerns the source and Java is here.
 
 ## License
 
-Apache-2.0 © 2026 [STRIMS AB](https://strims.se). See [LICENSE](LICENSE) and [NOTICE](NOTICE).
+Apache-2.0 © 2026 [STRIMS AB](https://strims.com). See [LICENSE](LICENSE) and [NOTICE](NOTICE).

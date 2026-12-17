@@ -1,7 +1,8 @@
 # Two uses of BBRun, two different execution contexts
 
-Both examples use the BBRun language and DRef validation. They show opposite
-sides of an HTTP boundary:
+The two main examples below (alongside [`quickstart/`](quickstart) and
+[`reference/`](reference/README.md), four folders in all) use the BBRun language and DRef
+validation. They show opposite sides of an HTTP boundary:
 
 ```text
 App-like test scripts                 Java Order Service
