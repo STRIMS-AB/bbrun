@@ -335,7 +335,7 @@ final class Builtins {
     static java.time.Duration duration(Object v) {
         if (v instanceof Number n && n.longValue() > 0) return java.time.Duration.ofMillis(n.longValue());
         if (v instanceof String s) {
-            java.util.regex.Matcher m = java.util.regex.Pattern.compile("\\s*(\\d+)\\s*(ms|s|m)?\\s*").matcher(s);
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile("(\\d+)\\s*(ms|s|m)?").matcher(s.trim());
             if (m.matches() && Long.parseLong(m.group(1)) > 0) {
                 long n = Long.parseLong(m.group(1));
                 String unit = m.group(2) == null ? "ms" : m.group(2);

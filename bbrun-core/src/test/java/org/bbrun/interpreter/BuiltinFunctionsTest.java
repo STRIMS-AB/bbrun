@@ -8,6 +8,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 
@@ -212,6 +213,12 @@ class BuiltinFunctionsTest {
         assertEquals("timeout() takes milliseconds (timeout(40000)) or a duration like \"40s\", not abc", failure("return timeout(\"abc\")"));
         assertEquals("timeout() takes milliseconds (timeout(40000)) or a duration like \"40s\", not 0", failure("return timeout(0)"));
         assertTrue(failure("return timeout(-5)").endsWith("not -5"));
+        // A long text is read once: from each of its spaces again it would take minutes, which no time limit of a script stops
+        String spaces = " ".repeat(1_000_000);
+        assertTimeoutPreemptively(Duration.ofSeconds(5), () -> {
+            assertEquals(Duration.ofMillis(5), Builtins.duration(spaces + "5" + spaces + "ms" + spaces));
+            assertThrows(RuntimeException.class, () -> Builtins.duration("5" + spaces + "x"));
+        });
     }
 
     @Test

@@ -1,5 +1,10 @@
 # Changes
 
+## Next
+
+- **A duration is read at once, however long its text**: `timeout(...)` given a number and tens of
+  thousands of spaces kept a processor busy for seconds.
+
 ## 1.5.1
 
 - **CLI help fixes**: corrected `bbrun load --max-in-flight` default from `10000` to `1000`, noted skipped `mocks/` folders and included files in `bbrun run --help`, used org-prefixed example URLs in `bbrun worker --help`, and tightened load wording (`runs per second`).
