@@ -9,7 +9,8 @@ import java.util.List;
  * Keeps a script's log in memory instead of writing it anywhere: the host reads the whole log for
  * its report once the script ends, and, while it runs, the lines after the last one it has seen
  * ({@link #after}), to show the latest in a console. Safe to write from the script's thread and
- * read from others. Keeps the {@code capacity} latest lines; older ones are dropped and counted.
+ * read from others. Keeps the {@code capacity} latest lines, and of them no more than
+ * {@code characters} in all; older ones are dropped and counted.
  */
 public final class LogCollector implements ScriptOutput {
 
@@ -19,24 +20,37 @@ public final class LogCollector implements ScriptOutput {
     private final Deque<LogEntry> entries = new ArrayDeque<>();
     private long last;
     private long dropped;
+    private final long characters;
+    private long held;
 
     public LogCollector() {
         this(DEFAULT_CAPACITY);
     }
 
     public LogCollector(int capacity) {
+        this(capacity, Long.MAX_VALUE);
+    }
+
+    /** Keeps at most {@code characters} of messages in all; the latest line is kept whatever its length. */
+    public LogCollector(int capacity, long characters) {
         if (capacity < 1) throw new IllegalArgumentException("capacity must be at least 1");
+        this.characters = characters;
         this.capacity = capacity;
     }
 
     @Override
     public synchronized void line(String level, String message) {
         entries.addLast(new LogEntry(++last, System.currentTimeMillis(), level, message));
-        if (entries.size() > capacity) {
-            entries.removeFirst();
+        held += length(message);
+        while (entries.size() > capacity || held > characters && entries.size() > 1) {
+            held -= length(entries.removeFirst().message());
             dropped++;
         }
         notifyAll();
+    }
+
+    private static long length(String message) {
+        return message != null ? message.length() : 0;
     }
 
     /** The lines with a {@code seq} above {@code after}, oldest first, at most {@code limit}. */

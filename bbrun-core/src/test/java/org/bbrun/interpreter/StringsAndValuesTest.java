@@ -91,6 +91,15 @@ class StringsAndValuesTest {
     }
 
     @Test
+    void anObjectKeyInQuotesIsAStringLikeAnyOther() {
+        // The key was taken as it was written: an object with the key x-h${i}
+        assertEquals(Map.of("x-h2", 7L, "a\"b", 1L, "${id}", 2L), value("""
+                let i = 2
+                return {"x-h${i}": 7, "a\\"b": 1, "\\${id}": 2}
+                """));
+    }
+
+    @Test
     void anObjectKeyMayBeANameOrAReservedWord() {
         assertEquals(Map.of("to", "ops@example.com", "subject", "x", "status", 1L, "get", true), value("""
                 return { to: "ops@example.com", subject: "x", status: 1, get: true }

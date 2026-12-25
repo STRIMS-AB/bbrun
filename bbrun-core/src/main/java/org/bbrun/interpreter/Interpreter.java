@@ -48,9 +48,74 @@ public class Interpreter {
     }
     private final ExecutionContext context;
     private final SecureRandom random = new SecureRandom();
+    /** What the script holds, when its host limits it; null: no limit. */
+    private final ScriptMemory memory;
 
     public Interpreter(ExecutionContext context) {
         this.context = context;
+        this.memory = context.memory();
+    }
+
+    /** Before {@code bytes} are taken, for as long as the running expression goes on. */
+    void reserve(long bytes) {
+        if (memory != null) memory.reserve(bytes);
+    }
+
+    /** Before the script goes through {@code value} once for each place its parts stand in: refused when that has no end. */
+    private void goThrough(Object value) {
+        if (memory != null && holdsOthers(value)) memory.written(value);
+    }
+
+    /** Before {@code value} is checked against a model: a text is read as JSON. */
+    private void check(Object value) {
+        goThrough(value);
+        if (value instanceof String s) reserve(10L * s.length());
+    }
+
+    private static boolean holdsOthers(Object value) {
+        return value instanceof Map<?, ?> || value instanceof Collection<?> || value instanceof ResponseObject
+                || value instanceof org.bbrun.runtime.RequestHeaders;
+    }
+
+    /** {@code String.valueOf(value)}. */
+    String text(Object value) {
+        if (memory != null && holdsOthers(value)) memory.write(value);
+        return String.valueOf(value);
+    }
+
+    /** Before the text or the JSON of {@code value} is made. */
+    void write(Object value) {
+        if (memory != null) memory.write(value);
+    }
+
+    /** The value of a JSON text. */
+    Object parseJson(String text) {
+        return memory == null ? Json.parse(text) : Json.parse(text, memory::reserve);
+    }
+
+    private static void checkCancelled(int line) {
+        if (Thread.currentThread().isInterrupted()) throw new RuntimeException("Cancelled before line " + line);
+    }
+
+    /** In the middle of something long: a stopped script ends there, not at its next statement. */
+    void checkCancelled() {
+        if (Thread.currentThread().isInterrupted()) throw new RuntimeException("Cancelled at line " + line);
+    }
+
+    /** The line that runs. */
+    private int line;
+
+    /** The longest message a failure keeps, of a script whose memory has a limit. */
+    private static final int MESSAGE = 10_000;
+
+    private String cut(String message, int most) {
+        return memory == null || message == null || message.length() <= most ? message : message.substring(0, most) + "…";
+    }
+
+    /** What a failure says: never nothing, or it would look like none. */
+    private String said(Throwable e) {
+        if (e instanceof StackOverflowError) return "Line " + line + ": functions and blocks nested too deep";
+        return cut(e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName(), MESSAGE);
     }
 
     public ExecutionContext getContext() {
@@ -89,10 +154,12 @@ public class Interpreter {
         } catch (TopLevelReturnSignal r) {
             returned = true;
             value = r.value();
-        } catch (Exception | AssertionError e) {
-            error = e.getMessage();
+        } catch (Exception | AssertionError | StackOverflowError e) {
+            error = said(e);
             reason = reasonOf(e);
         }
+        if (memory != null) memory.release(0);
+        context.leaveFunctions();
         String cleanupError = keepCleanups ? null : runCleanups(error != null);
         context.closeSockets();
         if (error == null && cleanupError != null) {
@@ -141,10 +208,10 @@ public class Interpreter {
     }
 
     /** A failure in the script author's words: an assertion's own message, without diagnostics. */
-    private static String reasonOf(Throwable e) {
+    private String reasonOf(Throwable e) {
         if (e instanceof StepFailure && e.getCause() != null) return reasonOf(e.getCause());
         if (e instanceof ScriptAssertionError a) return a.reason();
-        return e.getMessage();
+        return said(e);
     }
 
     /** A failed {@code assert}: its message carries the diagnostics, {@link #reason()} the author's words. */
@@ -175,10 +242,16 @@ public class Interpreter {
                 for (StatementNode s : cleanup.body()) executeStatement(s);
             } catch (BreakSignal | TopLevelReturnSignal ignored) {
                 // ends this cleanup block
-            } catch (Exception | AssertionError e) {
-                String message = "cleanup: " + e.getMessage();
+            } catch (Exception | AssertionError | StackOverflowError e) {
+                String message = "cleanup: " + said(e);
+                context.leaveFunctions();
                 if (scriptFailed || first != null) {
-                    context.recordWarning(message);
+                    try {
+                        if (memory != null) memory.keep(ScriptMemory.text(message.length()));
+                        context.recordWarning(message);
+                    } catch (RuntimeException full) {
+                        // no memory left to keep it: the log has it
+                    }
                     context.getOutput().line("WARN", message);
                 } else {
                     first = message;
@@ -189,7 +262,8 @@ public class Interpreter {
     }
 
     private void executeGoal(GoalNode n) {
-        String text = String.valueOf(evaluate(n.text()));
+        String text = text(evaluate(n.text()));
+        if (memory != null) memory.keep(ScriptMemory.text(text.length()));
         context.addGoal(text);
         context.getOutput().line("GOAL", text);
     }
@@ -199,7 +273,8 @@ public class Interpreter {
      * fails the script with a message that names the step.
      */
     private void executeStep(StepNode n) {
-        String name = String.valueOf(evaluate(n.name()));
+        String name = text(evaluate(n.name()));
+        if (memory != null) memory.keep(64 + ScriptMemory.text(name.length()));
         context.getOutput().line("STEP", name);
         long start = System.currentTimeMillis();
         try {
@@ -208,9 +283,10 @@ public class Interpreter {
             context.addStep(new StepResult(name, true, System.currentTimeMillis() - start, null));
             throw signal;
         } catch (Exception | AssertionError e) {
-            String message = e.getMessage();
+            String message = said(e);
+            if (memory != null) memory.keep(ScriptMemory.text(message.length()));
             context.addStep(new StepResult(name, false, System.currentTimeMillis() - start, message));
-            throw new StepFailure("Step \"" + name + "\" failed: " + message, e);
+            throw new StepFailure(cut("Step \"" + cut(name, 200) + "\" failed: " + message, MESSAGE), e);
         }
         context.addStep(new StepResult(name, true, System.currentTimeMillis() - start, null));
     }
@@ -249,9 +325,22 @@ public class Interpreter {
     }
 
     public void executeStatement(StatementNode stmt) {
-        if (Thread.currentThread().isInterrupted()) {
-            throw new RuntimeException("Cancelled before line " + stmt.line());
+        checkCancelled(stmt.line());
+        line = stmt.line();
+        if (memory == null) {
+            run(stmt);
+            return;
         }
+        memory.at(stmt.line());
+        int mark = memory.mark();
+        try {
+            run(stmt);
+        } finally {
+            memory.release(mark);
+        }
+    }
+
+    private void run(StatementNode stmt) {
         if (stmt instanceof VariableNode n) {
             Object val = evaluate(n.value());
             context.setVariable(n.name(), val);
@@ -293,6 +382,10 @@ public class Interpreter {
         } else if (stmt instanceof StepNode n) {
             executeStep(n);
         } else if (stmt instanceof CleanupNode n) {
+            if (memory != null) {
+                int signedIn = context.getResourceContext() != null ? context.getResourceContext().credentials().size() : 0;
+                memory.count(ScriptMemory.object(context.getVariables().size()) + (1 + signedIn) * ScriptMemory.object(3));
+            }
             context.pushCleanup(n.body(), (includedFile != null ? includedFile
                     : context.getScriptName() != null ? context.getScriptName() : "the script") + " line " + n.line());
         } else if (stmt instanceof IncludeNode n) {
@@ -319,7 +412,8 @@ public class Interpreter {
             context.getMockSink().respond(200, value, Map.of());
             throw new MockReturnSignal();
         }
-        // Top level (embedded integration flow): ends the flow, yields the value
+        // Top level (embedded integration flow): ends the flow, yields the value, which the host writes out
+        goThrough(value);
         throw new TopLevelReturnSignal(value);
     }
 
@@ -331,7 +425,7 @@ public class Interpreter {
         String reason = null;
         if (n.message() != null) {
             Object value = evaluate(n.message());
-            reason = value != null ? String.valueOf(value) : "";
+            reason = value != null ? cut(text(value), MESSAGE) : "";
         }
         String message = "Aborted at line " + n.line()
                 + (reason != null && !reason.isEmpty() ? ": " + reason : "");
@@ -365,7 +459,9 @@ public class Interpreter {
         if (name == null) {
             throw new RuntimeException("'header' name must not be null at line " + n.line());
         }
-        context.setResponseHeader(String.valueOf(name), value != null ? String.valueOf(value) : "");
+        String header = text(name);
+        if (memory != null) memory.count(80 + ScriptMemory.text(header.length()));
+        context.setResponseHeader(header, value != null ? text(value) : "");
     }
 
     /**
@@ -384,15 +480,34 @@ public class Interpreter {
             }
             evaluated.add(value);
         }
-        ResponseObject resp = context.getResourceContext().invoke(resourceName, operation, evaluated, scriptHeaders());
+        ResponseObject resp = invoke(resourceName, operation, evaluated);
         if (resp.body() instanceof org.bbrun.runtime.WebSocketConnection socket) {
             context.registerSocket(socket);
         }
         logCall(resourceName, operation, evaluated.isEmpty() ? null : evaluated.get(0), resp);
         context.setVariable("response", resp);
         context.setLastResponseResource(resourceName);
-        context.recordRequest(new Call(resourceName, operation.toUpperCase(java.util.Locale.ROOT), written, resp.status(), resp.time()));
+        record(new Call(resourceName, operation.toUpperCase(java.util.Locale.ROOT), written, resp.status(), resp.time()));
         return resp.body();
+    }
+
+    private ResponseObject invoke(String resource, String operation, List<Object> args) {
+        // What is called writes its arguments out, or copies them
+        if (memory != null) {
+            for (Object arg : args) {
+                if (holdsOthers(arg)) memory.write(arg);
+                else if (arg instanceof String s) reserve(ScriptMemory.text(s.length()));
+                else if (arg instanceof org.bbrun.runtime.BinaryBody b) reserve(ScriptMemory.text(b.size() * 4L / 3 + 4));
+            }
+        }
+        ResponseObject resp = context.getResourceContext().invoke(resource, operation, args, scriptHeaders());
+        if (memory != null) memory.arrived(resp);
+        return resp;
+    }
+
+    private void record(Call call) {
+        if (memory != null) memory.keep(128 + ScriptMemory.text(call.path() != null ? call.path().length() : 0));
+        context.recordRequest(call);
     }
 
     private java.util.Map<String, String> scriptHeaders() {
@@ -416,15 +531,16 @@ public class Interpreter {
         if (body != null) {
             args.add(body);
         }
-        ResponseObject resp = context.getResourceContext().invoke(targetRes, n.verb(), args, scriptHeaders());
+        ResponseObject resp = invoke(targetRes, n.verb(), args);
         logCall(targetRes, n.verb(), path, resp);
         context.setVariable("response", resp);
         context.setLastResponseResource(targetRes);
-        context.recordRequest(new Call(targetRes, n.verb().toUpperCase(java.util.Locale.ROOT), n.path(), resp.status(), resp.time()));
+        record(new Call(targetRes, n.verb().toUpperCase(java.util.Locale.ROOT), n.path(), resp.status(), resp.time()));
     }
 
     private void executeMap(MapNode n) {
         Object source = evaluate(n.source());
+        goThrough(source);
         String varName = n.varName();
         if (varName == null || varName.isBlank()) {
             org.bbrun.validation.Mapping mapping = context.getMappingRegistry().getMapping(n.mappingKey());
@@ -447,6 +563,7 @@ public class Interpreter {
         }
 
         Object value = evaluate(n.value());
+        check(value);
 
         if (isResponseDerived(n.value())) {
             String resName = context.getLastResponseResource();
@@ -516,6 +633,7 @@ public class Interpreter {
 
     private void executeValidate(ValidateNode n) {
         Object target = resolveForModel(n.target(), n.modelName());
+        check(target);
         try {
             context.getDrefBridge().validateOrThrow(target, n.modelName());
             context.recordPass();
@@ -545,7 +663,7 @@ public class Interpreter {
             return;
         }
         context.recordFail();
-        String message = n.message() != null ? messageOf(n.message()) : null;
+        String message = n.message() != null ? cut(messageOf(n.message()), MESSAGE) : null;
         StringBuilder msg = new StringBuilder();
         msg.append(message != null ? message : "Assertion failed");
         msg.append(" (line ").append(n.line());
@@ -568,6 +686,8 @@ public class Interpreter {
     private String messageOf(ExpressionNode message) {
         try {
             return formatOutput(evaluate(message));
+        } catch (ScriptMemory.Exceeded e) {
+            throw e;
         } catch (RuntimeException e) {
             return "(the message could not be evaluated: " + e.getMessage() + ")";
         }
@@ -578,6 +698,7 @@ public class Interpreter {
     }
 
     private String shortText(Object o) {
+        if (o instanceof String s && s.length() > 300) return "\"" + s.substring(0, 299) + "…";
         String text = o instanceof String s ? "\"" + s + "\"" : formatOutput(o);
         return text.length() > 300 ? text.substring(0, 300) + "…" : text;
     }
@@ -586,6 +707,7 @@ public class Interpreter {
         Object res = evaluate(n.condition());
         if (!isTruthy(res)) {
             String msg = n.message() != null ? messageOf(n.message()) : "Warning condition failed at line " + n.line();
+            if (memory != null) memory.keep(ScriptMemory.text(msg.length()));
             context.recordWarning(msg);
             context.getOutput().line("WARN", msg);
         }
@@ -605,22 +727,17 @@ public class Interpreter {
             if (n.start() != null) {
                 int from = toInt(evaluate(n.start()));
                 int to = toInt(evaluate(n.end()));
-                for (int v = from; v <= to; v++) {
-                    context.setVariable(n.varName(), v);
+                for (long v = from; v <= to; v++) {   // a long: an int never passes the largest int
+                    checkCancelled(n.line());
+                    context.setVariable(n.varName(), (int) v);
                     for (StatementNode s : n.body()) executeStatement(s);
                 }
             } else {
                 Object coll = evaluate(n.collection());
                 if (coll instanceof List<?> list) {
-                    for (Object el : list) {
-                        context.setVariable(n.varName(), el);
-                        for (StatementNode s : n.body()) executeStatement(s);
-                    }
+                    runForEach(n, list);
                 } else if (coll instanceof Map<?, ?> map) {
-                    for (Object el : map.values()) {
-                        context.setVariable(n.varName(), el);
-                        for (StatementNode s : n.body()) executeStatement(s);
-                    }
+                    runForEach(n, map.values());
                 } else {
                     context.setVariable(n.varName(), coll);
                     for (StatementNode s : n.body()) executeStatement(s);
@@ -628,6 +745,23 @@ public class Interpreter {
             }
         } catch (BreakSignal b) {
             // break exits the innermost for loop
+        }
+    }
+
+    private void runForEach(ForNode n, Collection<?> items) {
+        Iterator<?> left = items.iterator();
+        while (true) {
+            checkCancelled(n.line());
+            Object item;
+            try {
+                if (!left.hasNext()) return;
+                item = left.next();
+            } catch (ConcurrentModificationException e) {
+                throw new RuntimeException("Line " + n.line() + ": what a for goes through cannot get or lose items inside it:"
+                        + " go through a copy (+ [] for a list, + {} for an object)");
+            }
+            context.setVariable(n.varName(), item);
+            for (StatementNode s : n.body()) executeStatement(s);
         }
     }
 
@@ -648,6 +782,17 @@ public class Interpreter {
     // ========== Expression Evaluation ==========
 
     public Object evaluate(ExpressionNode expr) {
+        checkCancelled();
+        if (memory == null) return valueOf(expr);
+        int mark = memory.mark();
+        Object value = valueOf(expr);
+        // What it took to make the value is over; the value is held by the expression around it
+        memory.release(mark);
+        memory.hold(value);
+        return value;
+    }
+
+    private Object valueOf(ExpressionNode expr) {
         if (expr == null) return null;
 
         if (expr instanceof LiteralNode n) {
@@ -668,16 +813,20 @@ public class Interpreter {
             return evaluateUnaryOp(n);
         } else if (expr instanceof MatchesModelNode n) {
             Object val = resolveForModel(n.expression(), n.modelName());
+            check(val);
             return context.getDrefBridge().matches(val, n.modelName());
         } else if (expr instanceof ContainsNode n) {
             return evaluateContains(n);
         } else if (expr instanceof ObjectLiteralNode n) {
+            reserve(ScriptMemory.object(n.entries().size()));
             Map<String, Object> map = new LinkedHashMap<>();
             for (Map.Entry<String, ExpressionNode> entry : n.entries().entrySet()) {
-                map.put(entry.getKey(), evaluate(entry.getValue()));
+                String key = entry.getKey();
+                map.put(key.contains("${") ? interpolate(key) : key, evaluate(entry.getValue()));
             }
             return map;
         } else if (expr instanceof ArrayLiteralNode n) {
+            reserve(ScriptMemory.list(n.items().size()));
             List<Object> list = new ArrayList<>();
             for (ExpressionNode item : n.items()) {
                 list.add(evaluate(item));
@@ -711,7 +860,10 @@ public class Interpreter {
             return switch (member) {
                 case "size", "length" -> bytes.size();
                 case "sha256" -> bytes.sha256();
-                case "base64" -> bytes.base64();
+                case "base64" -> {
+                    reserve(ScriptMemory.text(bytes.size() * 4L / 3 + 4));
+                    yield bytes.base64();
+                }
                 case "contentType" -> bytes.contentType();
                 default -> null;
             };
@@ -745,7 +897,7 @@ public class Interpreter {
             if (i >= 0 && i < list.size()) return list.get(i);
         }
         if (obj instanceof Map<?, ?> map) {
-            return map.get(idx);
+            return holdsOthers(idx) ? null : map.get(idx);   // no object or list is a key, and hashing one may not end
         }
         return null;
     }
@@ -770,7 +922,7 @@ public class Interpreter {
         if (obj instanceof String s) {
             List<Object> a = new ArrayList<>();
             for (ExpressionNode arg : n.arguments()) a.add(evaluate(arg));
-            return Builtins.stringMethod(s, method, a, n.line());
+            return Builtins.stringMethod(this, s, method, a, n.line());
         }
         if (obj instanceof List<?> l) {
             List<Object> a = new ArrayList<>();
@@ -806,7 +958,7 @@ public class Interpreter {
             }
             case "env" -> {
                 if (args.isEmpty()) yield null;
-                String varName = String.valueOf(evaluate(args.get(0)));
+                String varName = text(evaluate(args.get(0)));
                 String envVal = context.host().env(varName);
                 if (envVal != null) yield envVal;
                 yield (args.size() > 1) ? evaluate(args.get(1)) : null;
@@ -829,7 +981,7 @@ public class Interpreter {
                     Object h = evaluate(args.get(2));
                     Map<String, String> hdrs = new LinkedHashMap<>();
                     if (h instanceof Map<?, ?> hm) {
-                        for (Map.Entry<?, ?> e : hm.entrySet()) hdrs.put(String.valueOf(e.getKey()), String.valueOf(e.getValue()));
+                        for (Map.Entry<?, ?> e : hm.entrySet()) hdrs.put(text(e.getKey()), text(e.getValue()));
                     } else if (h != null) {
                         throw new RuntimeException("'respond' headers must be a map");
                     }
@@ -843,7 +995,7 @@ public class Interpreter {
     }
 
     /** A list's methods: {@code contains} and {@code indexOf} compare as {@code ==} does. */
-    private static Object listMethod(List<?> l, String method, List<Object> a, int line) {
+    private Object listMethod(List<?> l, String method, List<Object> a, int line) {
         return switch (method) {
             case "length", "size" -> l.size();
             case "contains", "indexOf" -> {
@@ -852,7 +1004,8 @@ public class Interpreter {
                 }
                 int index = -1;
                 for (int i = 0; i < l.size() && index < 0; i++) {
-                    if (sameValue(l.get(i), a.get(0))) index = i;
+                    checkCancelled();
+                    if (same(l.get(i), a.get(0))) index = i;
                 }
                 yield "contains".equals(method) ? (Object) (index >= 0) : (Object) index;
             }
@@ -870,14 +1023,15 @@ public class Interpreter {
         if ("or".equals(op)) {
             return isTruthy(evaluate(n.left())) || isTruthy(evaluate(n.right()));
         }
+        if (memory != null) memory.count(ScriptMemory.NUMBER);
         return binary(op, evaluate(n.left()), evaluate(n.right()));
     }
 
     /** An operator other than and/or, on its two values. */
     private Object binary(String op, Object left, Object right) {
         return switch (op) {
-            case "==" -> sameValue(left, right);
-            case "!=" -> !sameValue(left, right);
+            case "==" -> same(left, right);
+            case "!=" -> !same(left, right);
             case "<" -> compare(left, right) < 0;
             case "<=" -> compare(left, right) <= 0;
             case ">" -> compare(left, right) > 0;
@@ -885,7 +1039,10 @@ public class Interpreter {
             case "+" -> {
                 if (left instanceof String || right instanceof String) {
                     // the other side as print and ${...} write it: an object or a list as JSON
-                    yield formatOutput(left) + formatOutput(right);
+                    String l = formatOutput(left);
+                    String r = formatOutput(right);
+                    reserve(ScriptMemory.text((long) l.length() + r.length()));
+                    yield l + r;
                 }
                 if (left instanceof Number l && right instanceof Number r) {
                     if (isFloatingPoint(l) || isFloatingPoint(r)) {
@@ -894,12 +1051,14 @@ public class Interpreter {
                     yield l.longValue() + r.longValue();
                 }
                 if (left instanceof java.util.List<?> l && right instanceof java.util.List<?> r) {
+                    reserve(ScriptMemory.list((long) l.size() + r.size()));
                     java.util.List<Object> joined = new java.util.ArrayList<>(l);
                     joined.addAll(r);
                     yield joined;
                 }
                 if (left instanceof Map<?, ?> l && right instanceof Map<?, ?> r) {
                     // A new object: the left's fields, then the right's over them
+                    reserve(ScriptMemory.object((long) l.size() + r.size()));
                     Map<Object, Object> merged = new LinkedHashMap<>(l);
                     merged.putAll(r);
                     yield merged;
@@ -913,7 +1072,7 @@ public class Interpreter {
                     }
                     yield l.longValue() - r.longValue();
                 }
-                yield null;
+                throw numbersOnly("- subtracts", left, right);
             }
             case "*" -> {
                 if (left instanceof Number l && right instanceof Number r) {
@@ -922,16 +1081,21 @@ public class Interpreter {
                     }
                     yield l.longValue() * r.longValue();
                 }
-                yield null;
+                throw numbersOnly("* multiplies", left, right);
             }
             case "/" -> {
                 if (left instanceof Number l && right instanceof Number r) {
                     yield l.doubleValue() / r.doubleValue();
                 }
-                yield null;
+                throw numbersOnly("/ divides", left, right);
             }
             default -> null;
         };
+    }
+
+    /** An operator given something else than two numbers: said here, not found later as a null far from its cause. */
+    private static RuntimeException numbersOnly(String does, Object left, Object right) {
+        return new RuntimeException(does + " numbers, not " + kind(left) + " and " + kind(right));
     }
 
     private Object evaluateUnaryOp(UnaryOpNode n) {
@@ -947,16 +1111,17 @@ public class Interpreter {
         Object item = evaluate(n.item());
         boolean res = false;
         if (collection instanceof String s && item != null) {
-            res = s.contains(String.valueOf(item));
+            res = new TextSearch(this, text(item)).next(s, 0) >= 0;
         } else if (collection instanceof Collection<?> col) {
             for (Object el : col) {
-                if (sameValue(el, item)) {
+                checkCancelled();
+                if (same(el, item)) {
                     res = true;
                     break;
                 }
             }
         } else if (collection instanceof Map<?, ?> map) {
-            res = item != null && map.containsKey(String.valueOf(item));
+            res = item != null && map.containsKey(text(item));
         }
         return n.negated() ? !res : res;
     }
@@ -965,23 +1130,31 @@ public class Interpreter {
      * Equality as {@code ==} has it: numbers by value whatever their Java type (a JSON 1 equals a
      * script's 1), lists element by element, objects key by key.
      */
-    static boolean sameValue(Object a, Object b) {
+    boolean same(Object a, Object b) {
         if (a instanceof Number l && b instanceof Number r) {
             return Double.compare(l.doubleValue(), r.doubleValue()) == 0;
         }
         if (a instanceof List<?> l && b instanceof List<?> r) {
+            if (l == r) return true;
             if (l.size() != r.size()) return false;
             for (int i = 0; i < l.size(); i++) {
-                if (!sameValue(l.get(i), r.get(i))) return false;
+                checkCancelled();
+                if (!same(l.get(i), r.get(i))) return false;
             }
             return true;
         }
         if (a instanceof Map<?, ?> l && b instanceof Map<?, ?> r) {
+            if (l == r) return true;
             if (l.size() != r.size()) return false;
             for (Map.Entry<?, ?> e : l.entrySet()) {
-                if (!r.containsKey(e.getKey()) || !sameValue(e.getValue(), r.get(e.getKey()))) return false;
+                checkCancelled();
+                if (!r.containsKey(e.getKey()) || !same(e.getValue(), r.get(e.getKey()))) return false;
             }
             return true;
+        }
+        if (a instanceof ResponseObject l && b instanceof ResponseObject r) {
+            return l == r || l.status() == r.status() && l.time() == r.time() && l.raw() == r.raw()
+                    && l.headers().equals(r.headers()) && l.headerValues().equals(r.headerValues()) && same(l.body(), r.body());
         }
         return Objects.equals(a, b);
     }
@@ -1054,8 +1227,27 @@ public class Interpreter {
         return interpolate(rawPath);
     }
 
-    /** Parsed {@code ${...}} expressions, by their text: a loop does not parse its strings again. */
-    private static final Map<String, ExpressionNode> INTERPOLATIONS = new java.util.concurrent.ConcurrentHashMap<>();
+    /** Short {@code ${...}} expressions, parsed, by their text, for every script: the latest used of them. */
+    private static final Map<String, ExpressionNode> INTERPOLATIONS = Collections.synchronizedMap(new LinkedHashMap<>(64, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, ExpressionNode> eldest) {
+            return size() > 1000;
+        }
+    });
+    private static final int SHORT_EXPRESSION = 200;
+    /** The longer ones of this script. */
+    private final Map<String, ExpressionNode> longInterpolations = new HashMap<>();
+
+    /** A {@code ${...}} expression, parsed: a loop does not parse its strings again. */
+    private ExpressionNode parsed(String expression) {
+        Map<String, ExpressionNode> known = expression.length() <= SHORT_EXPRESSION ? INTERPOLATIONS : longInterpolations;
+        ExpressionNode parsed = known.get(expression);
+        if (parsed == null) {
+            parsed = org.bbrun.parser.ScriptParser.parseExpression(expression);
+            known.put(expression, parsed);
+        }
+        return parsed;
+    }
 
     /**
      * Fills every {@code ${expression}} of a string with the expression's value: text as it is,
@@ -1084,11 +1276,16 @@ public class Interpreter {
             out.append(text, i, open);
             String inner = text.substring(open + 2, close).trim();
             if (inner.isEmpty()) throw new RuntimeException("${}: write an expression inside, like ${order.id}");
-            ExpressionNode expression = INTERPOLATIONS.computeIfAbsent(inner, org.bbrun.parser.ScriptParser::parseExpression);
+            ExpressionNode expression = parsed(inner);
             Object value = evaluate(expression);
-            if (value != null) out.append(formatOutput(value));
+            if (value != null) {
+                String filled = formatOutput(value);
+                reserve(2L * filled.length());
+                out.append(filled);
+            }
             i = close + 1;
         }
+        reserve(ScriptMemory.text(out.length()));
         return out.toString();
     }
 
@@ -1157,12 +1354,12 @@ public class Interpreter {
             throw new RuntimeException("Line " + line + ": " + where + ": " + describe(container) + " has no fields");
         }
         Object index = evaluate(step.index());
-        where.append('[').append(formatOutput(index)).append(']');
+        where.append('[').append(holdsOthers(index) ? describe(index) : cut(formatOutput(index), 100)).append(']');
         if (container instanceof List<?> l && index instanceof Number num) {
             int i = num.intValue();
             return i >= 0 && i < l.size() ? l.get(i) : null;
         }
-        if (container instanceof Map<?, ?> m) return m.get(String.valueOf(index));
+        if (container instanceof Map<?, ?> m) return m.get(text(index));
         throw new RuntimeException("Line " + line + ": " + where + ": " + describe(container) + " has no items");
     }
 
@@ -1177,6 +1374,7 @@ public class Interpreter {
                 if (!(container instanceof Map<?, ?> m)) {
                     throw new RuntimeException("Line " + n.line() + ": " + n.target() + " = ...: " + where + " is " + describe(container) + ", not an object");
                 }
+                if (memory != null) memory.count(80);
                 ((Map<Object, Object>) m).put(step.member(), value);
                 return;
             }
@@ -1188,13 +1386,18 @@ public class Interpreter {
                 int i = num.intValue();
                 List<Object> list = (List<Object>) l;
                 if (i >= 0 && i < list.size()) list.set(i, value);
-                else if (i == list.size()) list.add(value);
+                else if (i == list.size()) {
+                    if (memory != null) memory.count(12);
+                    list.add(value);
+                }
                 else throw new RuntimeException("Line " + n.line() + ": " + n.target() + " = ...: " + where + " has "
                             + plural(list.size(), "item") + "; set an index up to " + list.size() + " (the next one adds it)");
                 return;
             }
             if (container instanceof Map<?, ?> m) {
-                ((Map<Object, Object>) m).put(String.valueOf(index), value);
+                String key = text(index);
+                if (memory != null) memory.count(80 + ScriptMemory.text(key.length()));
+                ((Map<Object, Object>) m).put(key, value);
                 return;
             }
             throw new RuntimeException("Line " + n.line() + ": " + n.target() + " = ...: " + where + " is " + describe(container) + ", not an object or a list");
@@ -1204,7 +1407,12 @@ public class Interpreter {
     }
 
     /** A response's members: status, headers, body, time, and its bytes. */
-    private static Object responseMember(ResponseObject resp, String name) {
+    private Object responseMember(ResponseObject resp, String name) {
+        // The bytes of an answer that did not come as bytes are its body written out
+        if (memory != null && ("bytes".equals(name) || "size".equals(name) || "sha256".equals(name))) {
+            if (resp.raw() == null) memory.write(resp.body());
+            if ("bytes".equals(name)) memory.reserve(ScriptMemory.text(resp.bytes().length * 4L / 3 + 4));
+        }
         return switch (name) {
             case "status" -> resp.status();
             case "headers" -> resp.headers();
@@ -1251,9 +1459,12 @@ public class Interpreter {
     }
 
     private String generateRandomString(int length) {
+        if (length < 0) throw new RuntimeException("randomString(" + length + "): a length is 0 or more");
         String chars = "abcdefghijklmnopqrstuvwxyz0123456789";
+        reserve(2 * ScriptMemory.text(length));
         StringBuilder sb = new StringBuilder(length);
         for (int i = 0; i < length; i++) {
+            if ((i & 0xFFFF) == 0xFFFF) checkCancelled();
             sb.append(chars.charAt(random.nextInt(chars.length())));
         }
         return sb.toString();
@@ -1270,8 +1481,10 @@ public class Interpreter {
             shown.put("headers", r.headers());
             shown.put("body", r.body() instanceof org.bbrun.runtime.WebSocketConnection w ? w.toString() : r.body());
             shown.put("time", r.time());
+            write(shown);
             return Json.write(shown);
         }
+        write(o);
         return Json.write(o);
     }
 }

@@ -358,6 +358,27 @@ public final class IntegrationEngine {
         }
 
         /**
+         * A script holds at most {@code bytes} at a time, about: past it the script fails with
+         * {@code Out of memory at line 12: a script holds at most 64 MiB}. What a script made and
+         * dropped does not count. Without it a script may take all the memory of the process.
+         */
+        public Builder memory(long bytes) {
+            return memory(bytes, null);
+        }
+
+        /**
+         * As {@link #memory(long)}, telling {@code held} what the running script may hold from now on,
+         * in bytes, each time it is measured: a host counts what all of its scripts hold together.
+         * {@code held} is called on the script's thread, not at all for a script that holds less than
+         * about 1 MiB; what it throws fails the script. An engine whose runs are counted one by one is
+         * built for each run.
+         */
+        public Builder memory(long bytes, java.util.function.LongConsumer held) {
+            host = host.withMemory(bytes, held);
+            return this;
+        }
+
+        /**
          * Register a service the host provides in Java, called from scripts as
          * {@code name.operation(args)}, e.g. a platform API.
          */

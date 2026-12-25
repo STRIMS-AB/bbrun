@@ -1,9 +1,33 @@
 # Changes
 
-## Next
+## 1.6.0
 
+- **`IntegrationEngine.Builder.memory(bytes)`** limits what a script holds at a time: past it the
+  script fails, `Out of memory at line 12: a script holds at most 64 MiB`, before the value is made.
+  A host that runs scripts of others needs it: five lines filled any heap
+  ([embedding](doc/embedding.md#how-much-memory-a-script-may-take)). Without it nothing changes.
+  `new LogCollector(lines, characters)` limits the log it keeps.
+- **A stopped script ends inside a loop with nothing in it**, and a loop up to the largest number,
+  2147483647, ends: it started over from the smallest, for good.
+  It also ends in the middle of one long search, comparison or expression.
+- **A search takes as long as its texts are**: `contains`, `indexOf`, `replace` and `split` looked for a
+  long text at every character of a longer one, a million in three million for minutes.
+- **A failure always says what failed.** A list that got items inside the `for` that goes through it
+  ended the script as a success without a value; it fails now, and says to go through a copy.
+- **A script nested too deep to read, or to run, fails as any other**, after its cleanups.
+- **What the parser learns of scripts has an end**: a process that reads scripts of others kept it all,
+  and one script of 15,000 characters, calls inside calls of every kind, filled its memory. That one is
+  refused, and reading stops when the thread is interrupted.
+- **`toUpperCase()` and `toLowerCase()` take as long as the text is**: a million `ß`, or `Σ`, took minutes.
+- `randomString()` of a length below 0 says so.
+- **`-`, `*` and `/` on anything but numbers fail the script with what they were given**, as `+`
+  does: `null - 1` says `- subtracts numbers, not null and long`. They answered `null`, and the
+  script went on until a later line failed on it. A script that relied on that `null` now stops.
+- **An object's key in quotes is a string like any other**: its `${expression}`s are filled in and
+  its escapes resolved, so `{"line-${i}": v}` makes the key `line-2`. `\${` keeps a `${` as it is.
 - **A duration is read at once, however long its text**: `timeout(...)` given a number and tens of
   thousands of spaces kept a processor busy for seconds.
+- **The header a service answers 401 with is read once**, however long, by `authenticate(r, {"type": "oauth"})`.
 
 ## 1.5.1
 
@@ -18,6 +42,8 @@
   whose inner `"` ends the string, used to run on as the text `${env(` and a stray name. Text
   writes `\${`. A script that kept an unclosed `${` as text now fails to parse.
 - **`a ? b : c`** is told that bbrun has none: write `if`/`else`.
+- **`+` between a string and a list or an object writes it as JSON**, as `print` and `${}` do:
+  `"x" + ["a", null]` is `x["a",null]`, and was `x[a, null]`.
 
 ### Load tests by rate
 

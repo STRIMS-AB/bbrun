@@ -1,6 +1,9 @@
 package org.bbrun.runtime;
 
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * Headers for one request, made by {@code headers({...})} in a script and passed as an argument of a
@@ -8,7 +11,10 @@ import java.util.Map;
  */
 public record RequestHeaders(Map<String, String> values) {
     public RequestHeaders {
-        values = values != null ? Map.copyOf(values) : Map.of();
+        // Not Map.copyOf: names made to have one hash would each be compared with all before
+        Map<String, String> copy = new LinkedHashMap<>();
+        if (values != null) values.forEach((k, v) -> copy.put(Objects.requireNonNull(k), Objects.requireNonNull(v)));
+        values = Collections.unmodifiableMap(copy);
     }
 
     /**

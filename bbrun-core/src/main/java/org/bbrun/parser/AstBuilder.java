@@ -382,12 +382,8 @@ public class AstBuilder extends BBRunBaseVisitor<Object> {
         Map<String, ExpressionNode> entries = new LinkedHashMap<>();
         if (ctx.objectLiteral().objectEntry() != null) {
             for (BBRunParser.ObjectEntryContext e : ctx.objectLiteral().objectEntry()) {
-                String key;
-                if (e.IDENTIFIER() != null) {
-                    key = e.IDENTIFIER().getText();
-                } else {
-                    key = stripQuotes(e.getChild(0).getText());
-                }
+                // A key in quotes is a string like any other: its escapes are resolved here, its ${...} when it is evaluated
+                String key = e.STRING() != null ? unescape(stripQuotes(e.STRING().getText())) : e.getChild(0).getText();
                 ExpressionNode val = (ExpressionNode) visit(e.expression());
                 entries.put(key, val);
             }

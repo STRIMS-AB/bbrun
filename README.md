@@ -192,7 +192,7 @@ and symlink `bbrun` into your `PATH` so `lib/` stays beside it (required if a pr
 
 ```bash
 sudo mkdir -p /usr/local/lib/bbrun
-curl -fsSL https://github.com/STRIMS-AB/bbrun/releases/download/v1.5.1/bbrun-1.5.1-linux-x64.tar.gz \
+curl -fsSL https://github.com/STRIMS-AB/bbrun/releases/download/v1.6.0/bbrun-1.6.0-linux-x64.tar.gz \
   | sudo tar -xz -C /usr/local/lib/bbrun
 sudo ln -sf /usr/local/lib/bbrun/bbrun /usr/local/bin/bbrun
 bbrun --version
@@ -316,7 +316,7 @@ scripts, and sends the log where the host wants it.
 <dependency>
     <groupId>org.bbrun</groupId>
     <artifactId>bbrun-core</artifactId>
-    <version>1.5.1</version>
+    <version>1.6.0</version>
 </dependency>
 ```
 
@@ -355,7 +355,7 @@ and `org.bbrun:bbrun-core` on Maven Central. One tag starts both.
 3. Set the version (`version` in `build.gradle`, the one the command reports in
    `bbrun-cli/.../Main.java`, and the version references in `README.md`, `doc/embedding.md`,
    `doc/worker.md`, and `bbrun-dot-org`), commit, and push a tag of the same version:
-   `git tag v1.5.1 && git push origin v1.5.1`.
+   `git tag v1.6.0 && git push origin v1.6.0`.
 4. `.github/workflows/release.yml` builds the executable on each platform, runs the
    examples with it (`dist/native.sh --check`), and publishes the GitHub release with
    `bbrun-<version>-<platform>.tar.gz`, `checksums.txt` and `bbrun.rb`. It stops if the

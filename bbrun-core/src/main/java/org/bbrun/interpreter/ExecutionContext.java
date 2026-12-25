@@ -156,6 +156,11 @@ public class ExecutionContext {
         frames.pop();
     }
 
+    /** Leaves every function a failure broke off in. */
+    void leaveFunctions() {
+        frames.clear();
+    }
+
     public int functionDepth() {
         return frames.size();
     }
@@ -178,6 +183,30 @@ public class ExecutionContext {
             }
         }
         sockets.clear();
+    }
+
+    // ---- memory ----
+
+    /** What the script holds, for its host's limit; null when there is none. */
+    ScriptMemory memory() {
+        org.bbrun.runtime.HostAccess host = host();
+        return host.memory() <= 0 ? null : new ScriptMemory(host.memory(), host.held(), this::roots);
+    }
+
+    /** Everything the script can still reach. */
+    private List<Object> roots() {
+        List<Object> all = new ArrayList<>(frames);
+        all.add(variables);
+        all.add(responseHeaders);
+        for (Cleanup cleanup : cleanups) {
+            all.add(cleanup.variables());
+            all.add(cleanup.credentials());
+        }
+        if (resourceContext != null) {
+            all.add(resourceContext.credentials());
+            all.add(resourceContext.signIns());
+        }
+        return all;
     }
 
     public void recordPass() {

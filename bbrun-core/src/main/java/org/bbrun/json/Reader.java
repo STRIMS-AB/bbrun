@@ -2,6 +2,7 @@ package org.bbrun.json;
 
 import java.math.BigDecimal;
 import java.math.BigInteger;
+import java.util.function.LongConsumer;
 
 /**
  * The parser: strict RFC 8259. Objects become {@link JsonMap}s (in document order, the last of
@@ -16,6 +17,7 @@ final class Reader {
     static final int MAX_DEPTH = 512;
     /** Longer numbers are refused: a body cannot make BigInteger parsing slow. */
     static final int MAX_NUMBER_LENGTH = 1000;
+    private static final int SOME = 1 << 16;
 
     private static final char END = '￿';
 
@@ -23,18 +25,26 @@ final class Reader {
     private final int end;
     private int pos;
     private int depth;
+    /** Told what the values take, some at a time; null: nobody asks. */
+    private final LongConsumer taking;
+    private long taken;
 
-    private Reader(String text) {
+    private Reader(String text, LongConsumer taking) {
+        this.taking = taking;
         this.text = text;
         this.end = text.length();
     }
 
     /** The value of the whole text; null for null, empty or blank text. */
     static Object parse(String text) {
+        return parse(text, null);
+    }
+
+    static Object parse(String text, LongConsumer taking) {
         if (text == null) {
             return null;
         }
-        Reader reader = new Reader(text);
+        Reader reader = new Reader(text, taking);
         if (reader.end > 0 && text.charAt(0) == '﻿') {
             reader.pos = 1; // a byte order mark, which RFC 8259 lets a parser ignore
         }
@@ -47,7 +57,20 @@ final class Reader {
         if (reader.pos != reader.end) {
             throw reader.error("Unexpected text after the JSON value");
         }
+        if (taking != null) taking.accept(reader.taken);
         return value;
+    }
+
+    /** Before {@code bytes} are taken. */
+    private void take(long bytes) {
+        if (taking == null) {
+            return;
+        }
+        taken += bytes;
+        if (taken >= SOME) {
+            taking.accept(taken);
+            taken = 0;
+        }
     }
 
     private Object value() {
@@ -79,6 +102,7 @@ final class Reader {
     private JsonMap object() {
         enter();
         pos++;
+        take(224);
         JsonMap object = new JsonMap();
         skipSpace();
         if (peek() == '}') {
@@ -97,6 +121,7 @@ final class Reader {
             }
             pos++;
             skipSpace();
+            take(80);
             object.put(name, value());
             skipSpace();
             char c = peek();
@@ -116,6 +141,7 @@ final class Reader {
     private JsonList array() {
         enter();
         pos++;
+        take(136);
         JsonList array = new JsonList();
         skipSpace();
         if (peek() == ']') {
@@ -124,6 +150,7 @@ final class Reader {
             return array;
         }
         while (true) {
+            take(12);
             array.add(value());
             skipSpace();
             char c = peek();
@@ -146,6 +173,7 @@ final class Reader {
             char c = text.charAt(i);
             if (c == '"') {
                 pos = i + 1;
+                take(56 + 2L * (i - start));
                 return text.substring(start, i);
             }
             if (c == '\\' || c < 0x20) {
@@ -168,6 +196,7 @@ final class Reader {
             char c = text.charAt(i);
             if (c == '"') {
                 pos = i + 1;
+                take(56 + 2L * sb.length());
                 return sb.toString();
             }
             if (c < 0x20) {
@@ -263,6 +292,7 @@ final class Reader {
             pos = start;
             throw error("A number longer than " + MAX_NUMBER_LENGTH + " characters");
         }
+        take(fraction && !exponent || pos - start > 18 ? 104 + (pos - start) / 2 : 24);
         if (exponent) {
             return Double.parseDouble(text.substring(start, pos));
         }

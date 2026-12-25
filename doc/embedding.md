@@ -14,11 +14,11 @@ This page is the Java side.
 <dependency>
     <groupId>org.bbrun</groupId>
     <artifactId>bbrun-core</artifactId>
-    <version>1.5.1</version>
+    <version>1.6.0</version>
 </dependency>
 ```
 
-With Gradle: `implementation 'org.bbrun:bbrun-core:1.5.1'`. To use a build of your own,
+With Gradle: `implementation 'org.bbrun:bbrun-core:1.6.0'`. To use a build of your own,
 `./gradlew :bbrun-core:publishToMavenLocal` puts it in your local Maven repository.
 
 ## A script is a function
@@ -283,6 +283,36 @@ two narrowed, what it reaches is its resources and the host's services.
 A service that runs scripts it is handed by [srun](https://srun.dev), as a worker inside
 its own network, builds its engine this way: see [A worker](worker.md).
 
+### How much memory a script may take
+
+A script can hold as much as the process has, unless the host says otherwise: five lines that
+double a text fill any heap. A host that runs scripts of others limits it:
+
+```java
+IntegrationEngine engine = IntegrationEngine.create()
+        .env(Map.of())
+        .noFiles()
+        .memory(64L << 20)                    // a script holds at most 64 MiB at a time
+        .build();
+```
+
+- Past the limit the script fails with `Out of memory at line 12: a script holds at most 64 MiB`.
+  It fails before the value is made, whatever its size.
+- What counts is what the script still holds: its variables, and the values of the expression it
+  is evaluating. A loop that makes and drops a gigabyte runs on.
+- The sizes are estimates, rounded up: a character counts for two bytes. A script passes the limit by
+  a sixteenth of it at most.
+- An object or a list that holds the same one many times takes little memory and may still have no
+  end when written. Written out, returned or given to a resource, it fails the script when it has
+  more characters than the limit has bytes. Comparing it takes time, not memory: stop the script.
+- A failure's message, and a step's, is cut to 10,000 characters.
+- The log is the host's: give `LogCollector` a number of characters too, `new LogCollector(10_000, 1_000_000)`.
+- Each script of a mock resource's routes has a limit of its own, the same.
+
+`memory(bytes, held)` also tells the host what the running script may hold, each time it is
+measured. A host that adds these up limits what all its scripts hold together: what `held` throws
+fails the script. Build such an engine for each run, so that each has a `held` of its own.
+
 ## Following a run
 
 A fourth argument of `execute` says where the lines of the log go while the script runs.
@@ -306,9 +336,9 @@ ExecutionResult result = engine.execute(script, request, context,
 The levels are those of the command's log: `GOAL`, `STEP`, `INFO`, `WARN`, `CALL`, `CLEAN`, then
 `DONE` or `ERROR`.
 
-To stop a run, interrupt the thread that called `execute`. The script stops before its
-next statement, its result is a failure that says it was cancelled, and the log ends with
-that line.
+To stop a run, interrupt the thread that called `execute`. The script stops before its next
+statement, or in the middle of a long search or comparison; its result is a failure that says it
+was cancelled, and the log ends with that line.
 
 ## A whole service to read
 

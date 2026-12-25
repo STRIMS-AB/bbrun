@@ -54,7 +54,7 @@ public final class OAuthSignIn {
     private static final HttpClient HTTP = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(15))
             .followRedirects(HttpClient.Redirect.NORMAL).build();
     private static final SecureRandom RANDOM = new SecureRandom();
-    private static final Pattern PARAM = Pattern.compile("(\\w+)=\"([^\"]*)\"");
+    private static final Pattern PARAM = Pattern.compile("(?<!\\w)(\\w+)=\"([^\"]*)\"");
     private static final Duration WAIT = Duration.ofMinutes(5);
 
     /** A token for a resource indicator, and how to renew it. */

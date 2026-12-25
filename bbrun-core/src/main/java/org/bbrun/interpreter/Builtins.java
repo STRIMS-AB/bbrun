@@ -50,33 +50,37 @@ final class Builtins {
                 if (args.size() != 2) throw new RuntimeException("authenticate(resource, {type, ...}) takes two arguments");
                 Object target = args.get(0) instanceof IdentifierNode id && !ctx.hasVariable(id.name())
                         ? id.name() : in.evaluate(args.get(0));
-                String resource = target instanceof ResourceRef ref ? ref.name() : String.valueOf(target);
+                String resource = target instanceof ResourceRef ref ? ref.name() : in.text(target);
                 Object auth = in.evaluate(args.get(1));
                 if (auth != null && !(auth instanceof Map<?, ?>)) {
                     throw new RuntimeException("authenticate: the second argument is an object like {\"type\": \"bearer\", \"token\": t}");
                 }
+                if (auth != null) in.write(auth);
                 ctx.getResourceContext().authenticate(resource, (Map<?, ?>) auth);
                 yield null;
             }
-            case "headers" -> new RequestHeaders(stringMap(map(in, args, 0, name)));
+            case "headers" -> new RequestHeaders(stringMap(in, map(in, args, 0, name)));
             case "form" -> {
                 StringBuilder sb = new StringBuilder();
                 for (Map.Entry<?, ?> e : map(in, args, 0, name).entrySet()) {
                     if (e.getValue() == null) continue;
                     if (!sb.isEmpty()) sb.append('&');
-                    sb.append(encode(String.valueOf(e.getKey()))).append('=').append(encode(String.valueOf(e.getValue())));
+                    String field = encode(in, e.getKey()) + '=' + encode(in, e.getValue());
+                    in.reserve(2 * ScriptMemory.text(field.length()));
+                    sb.append(field);
                 }
                 yield new RequestBody(sb.toString(), "application/x-www-form-urlencoded");
             }
             case "file" -> {
                 Path file = path(in, args, name);
-                String type = args.size() > 1 ? String.valueOf(in.evaluate(args.get(1))) : contentType(file);
-                yield new RequestBody(read(file), type);
+                String type = args.size() > 1 ? in.text(in.evaluate(args.get(1))) : contentType(file);
+                yield new RequestBody(read(in, file), type);
             }
             case "bytes" -> {
                 Path file = path(in, args, name);
-                String type = args.size() > 1 ? String.valueOf(in.evaluate(args.get(1))) : contentType(file);
+                String type = args.size() > 1 ? in.text(in.evaluate(args.get(1))) : contentType(file);
                 try {
+                    in.reserve(Files.size(file));
                     yield new BinaryBody(Files.readAllBytes(file), type);
                 } catch (IOException e) {
                     throw new RuntimeException("Cannot read " + file + ": " + e.getMessage(), e);
@@ -86,7 +90,8 @@ final class Builtins {
                 if (args.isEmpty()) throw new RuntimeException("base64Bytes(text [, type]) needs the base64 text");
                 Object text = in.evaluate(args.get(0));
                 if (text == null) throw new RuntimeException("base64Bytes(): the text is null");
-                String b64 = String.valueOf(text).replaceAll("\\s", "");
+                in.reserve(2 * ScriptMemory.text(length(text)));
+                String b64 = in.text(text).replaceAll("\\s", "");
                 byte[] decoded;
                 try {
                     decoded = b64.contains("-") || b64.contains("_")
@@ -95,36 +100,49 @@ final class Builtins {
                 } catch (IllegalArgumentException e) {
                     throw new RuntimeException("base64Bytes(): not base64: " + e.getMessage());
                 }
-                String type = args.size() > 1 ? String.valueOf(in.evaluate(args.get(1))) : "application/octet-stream";
+                String type = args.size() > 1 ? in.text(in.evaluate(args.get(1))) : "application/octet-stream";
                 yield new BinaryBody(decoded, type);
             }
             case "timeout" -> {
                 Object v = args.isEmpty() ? null : in.evaluate(args.get(0));
                 yield new CallOptions(duration(v));
             }
-            case "readText" -> read(path(in, args, name));
-            case "readJson" -> Json.parse(read(path(in, args, name)));
-            case "readCsv" -> csv(read(path(in, args, name)));
+            case "readText" -> read(in, path(in, args, name));
+            case "readJson" -> in.parseJson(read(in, path(in, args, name)));
+            case "readCsv" -> csv(in, read(in, path(in, args, name)));
             case "parseJson" -> {
                 Object text = in.evaluate(args.get(0));
-                yield text == null ? null : Json.parse(String.valueOf(text));
+                yield text == null ? null : in.parseJson(in.text(text));
             }
-            case "toJson" -> Json.write(args.isEmpty() ? null : in.evaluate(args.get(0)));
-            case "keys" -> new ArrayList<>(map(in, args, 0, name).keySet().stream().map(String::valueOf).toList());
+            case "toJson" -> {
+                Object v = args.isEmpty() ? null : in.evaluate(args.get(0));
+                in.write(v);
+                yield Json.write(v);
+            }
+            case "keys" -> {
+                Map<?, ?> m = map(in, args, 0, name);
+                in.reserve(ScriptMemory.list(m.size()));
+                yield new ArrayList<>(m.keySet().stream().map(String::valueOf).toList());
+            }
             case "pluck" -> {
+                List<?> items = list(in, args, 0, name);
+                in.reserve(ScriptMemory.list(items.size()));
                 List<Object> out = new ArrayList<>();
-                for (Object item : list(in, args, 0, name)) {
-                    out.add(item instanceof Map<?, ?> m ? m.get(String.valueOf(in.evaluate(args.get(1)))) : null);
+                String field = null;
+                for (Object item : items) {
+                    if (field == null && item instanceof Map<?, ?>) field = in.text(in.evaluate(args.get(1)));
+                    out.add(item instanceof Map<?, ?> m ? m.get(field) : null);
                 }
                 yield out;
             }
             case "find" -> {
                 if (args.size() != 3) throw new RuntimeException("find(list, field, value) takes three arguments");
-                String field = String.valueOf(in.evaluate(args.get(1)));
+                String field = in.text(in.evaluate(args.get(1)));
                 Object value = in.evaluate(args.get(2));
                 Object found = null;
                 for (Object item : list(in, args, 0, name)) {
-                    if (item instanceof Map<?, ?> m && same(m.get(field), value)) {
+                    in.checkCancelled();
+                    if (item instanceof Map<?, ?> m && in.same(m.get(field), value)) {
                         found = item;
                         break;
                     }
@@ -133,15 +151,24 @@ final class Builtins {
             }
             case "base64Decode" -> {
                 // standard or URL-safe alphabet, with or without padding
-                String text = String.valueOf(in.evaluate(args.get(0))).replace("=", "").replace('+', '-').replace('/', '_');
+                Object encoded = in.evaluate(args.get(0));
+                in.reserve(ScriptMemory.text(2 * length(encoded)));
+                String text = in.text(encoded).replace("=", "").replace('+', '-').replace('/', '_');
                 yield new String(java.util.Base64.getUrlDecoder().decode(text), StandardCharsets.UTF_8);
             }
-            case "base64Encode" -> java.util.Base64.getEncoder().encodeToString(
-                    String.valueOf(in.evaluate(args.get(0))).getBytes(StandardCharsets.UTF_8));
+            case "base64Encode" -> {
+                byte[] bytes = utf8(in, in.evaluate(args.get(0)));
+                in.reserve(ScriptMemory.text(bytes.length * 4L / 3 + 4));
+                yield java.util.Base64.getEncoder().encodeToString(bytes);
+            }
             case "jwtClaims" -> {
-                String[] parts = String.valueOf(in.evaluate(args.get(0))).split("\\.");
-                if (parts.length < 2) throw new RuntimeException("jwtClaims(): not a JWT");
-                yield Json.parse(new String(java.util.Base64.getUrlDecoder().decode(parts[1].replace("=", "")), StandardCharsets.UTF_8));
+                String jwt = in.text(in.evaluate(args.get(0)));
+                int from = jwt.indexOf('.') + 1;
+                int to = jwt.indexOf('.', from);
+                if (from == 0 || from == jwt.length() || to == from) throw new RuntimeException("jwtClaims(): not a JWT");
+                in.reserve(2 * ScriptMemory.text(jwt.length()));
+                String claims = jwt.substring(from, to < 0 ? jwt.length() : to).replace("=", "");
+                yield in.parseJson(new String(java.util.Base64.getUrlDecoder().decode(claims), StandardCharsets.UTF_8));
             }
             case "unzip" -> {
                 // A zip's entries by name, each as UTF-8 text: what an export or a download holds
@@ -153,7 +180,8 @@ final class Builtins {
                     zip = b.bytes();
                 } else {
                     try {
-                        zip = java.util.Base64.getDecoder().decode(String.valueOf(v).replaceAll("\\s", ""));
+                        in.reserve(2 * ScriptMemory.text(length(v)));
+                        zip = java.util.Base64.getDecoder().decode(in.text(v).replaceAll("\\s", ""));
                     } catch (IllegalArgumentException e) {
                         throw new RuntimeException("unzip(): neither bytes nor base64: " + e.getMessage());
                     }
@@ -163,9 +191,10 @@ final class Builtins {
                 try (java.util.zip.ZipInputStream z = new java.util.zip.ZipInputStream(new java.io.ByteArrayInputStream(zip), StandardCharsets.UTF_8)) {
                     for (java.util.zip.ZipEntry e = z.getNextEntry(); e != null; e = z.getNextEntry()) {
                         if (e.isDirectory()) continue;
-                        byte[] content = z.readNBytes(UNZIP_MOST + 1);
+                        byte[] content = unzipped(in, z);
                         total += content.length;
                         if (total > UNZIP_MOST) throw new RuntimeException("unzip(): the zip holds more than " + (UNZIP_MOST >> 20) + " MiB");
+                        in.reserve(80 + ScriptMemory.text(e.getName().length()) + ScriptMemory.text(content.length));
                         entries.put(e.getName(), new String(content, StandardCharsets.UTF_8));
                     }
                 } catch (IOException e) {
@@ -177,26 +206,54 @@ final class Builtins {
             case "sha256Hex" -> {
                 Object v = in.evaluate(args.get(0));
                 if (v instanceof BinaryBody b) yield b.sha256();
-                yield java.util.HexFormat.of().formatHex(sha256(String.valueOf(v)));
+                yield java.util.HexFormat.of().formatHex(sha256(utf8(in, v)));
             }
             case "es256KeyPair" -> es256KeyPair();
             case "es256Sign" -> {
                 if (args.size() != 2) throw new RuntimeException("es256Sign(privateKey, text) takes two arguments");
-                yield es256Sign(String.valueOf(in.evaluate(args.get(0))), String.valueOf(in.evaluate(args.get(1))));
+                String key = in.text(in.evaluate(args.get(0)));
+                String text = in.text(in.evaluate(args.get(1)));
+                in.reserve(2 * ScriptMemory.text(key.length()) + ScriptMemory.text(2L * text.length()));
+                yield es256Sign(key, text);
             }
-            case "urlEncode" -> encode(String.valueOf(in.evaluate(args.get(0))));
+            case "urlEncode" -> encode(in, in.evaluate(args.get(0)));
             case "urlParam" -> {
                 if (args.size() != 2) throw new RuntimeException("urlParam(url, name) takes two arguments");
                 Object url = in.evaluate(args.get(0));
-                yield url == null ? null : queryParam(String.valueOf(url), String.valueOf(in.evaluate(args.get(1))));
+                String wanted = in.text(in.evaluate(args.get(1)));
+                if (url == null) yield null;
+                in.reserve(2 * ScriptMemory.text(length(url)));
+                yield queryParam(in, in.text(url), wanted);
             }
             default -> throw new RuntimeException("Unknown function " + name + "()");
         };
     }
 
-    private static byte[] sha256(String text) {
+    /** The characters of a text, 0 for anything else. */
+    private static long length(Object value) {
+        return value instanceof String s ? s.length() : 0;
+    }
+
+    private static byte[] utf8(Interpreter in, Object value) {
+        String text = in.text(value);
+        in.reserve(3L * text.length());
+        return text.getBytes(StandardCharsets.UTF_8);
+    }
+
+    /** One entry of a zip: what it holds is not known before it is read. */
+    private static byte[] unzipped(Interpreter in, java.util.zip.ZipInputStream z) throws IOException {
+        java.io.ByteArrayOutputStream content = new java.io.ByteArrayOutputStream();
+        byte[] part;
+        while (content.size() <= UNZIP_MOST && (part = z.readNBytes(1 << 16)).length > 0) {
+            in.reserve(3L * part.length); // the buffer grows by twice, then is copied
+            content.write(part, 0, part.length);
+        }
+        return content.toByteArray();
+    }
+
+    private static byte[] sha256(byte[] bytes) {
         try {
-            return java.security.MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8));
+            return java.security.MessageDigest.getInstance("SHA-256").digest(bytes);
         } catch (java.security.NoSuchAlgorithmException e) {
             throw new IllegalStateException(e);
         }
@@ -260,24 +317,99 @@ final class Builtins {
                 + "\n-----END " + type + "-----\n";
     }
 
-    static Object stringMethod(String s, String method, List<Object> a, int line) {
+    static Object stringMethod(Interpreter in, String s, String method, List<Object> a, int line) {
+        a.replaceAll(v -> v == null || v instanceof Number ? v : in.text(v));
         return switch (method) {
-            case "toLowerCase" -> s.toLowerCase(Locale.ROOT);
-            case "toUpperCase" -> s.toUpperCase(Locale.ROOT);
-            case "trim" -> s.trim();
+            case "toLowerCase", "toUpperCase", "trim" -> {
+                in.reserve(ScriptMemory.text(s.length()));
+                yield switch (method) {
+                    case "toLowerCase" -> changeCase(in, s, part -> part.toLowerCase(Locale.ROOT));
+                    case "toUpperCase" -> changeCase(in, s, part -> part.toUpperCase(Locale.ROOT));
+                    default -> s.trim();
+                };
+            }
             case "length" -> s.length();
             case "startsWith" -> s.startsWith(arg(a, 0, method));
             case "endsWith" -> s.endsWith(arg(a, 0, method));
-            case "contains" -> s.contains(arg(a, 0, method));
-            case "indexOf" -> s.indexOf(arg(a, 0, method));
-            case "replace" -> s.replace(arg(a, 0, method), arg(a, 1, method));
-            case "split" -> new ArrayList<Object>(List.of(s.split(java.util.regex.Pattern.quote(arg(a, 0, method)), -1)));
+            case "contains" -> new TextSearch(in, arg(a, 0, method)).next(s, 0) >= 0;
+            case "indexOf" -> new TextSearch(in, arg(a, 0, method)).next(s, 0);
+            case "replace" -> {
+                String what = arg(a, 0, method);
+                String by = arg(a, 1, method);
+                TextSearch search = new TextSearch(in, what);
+                in.reserve(ScriptMemory.text(s.length() + Math.max(0L, (long) by.length() - what.length()) * times(s, what, search)));
+                if (what.isEmpty()) yield s.replace(what, by);
+                StringBuilder out = new StringBuilder(s.length());
+                int from = 0;
+                for (int i = search.next(s, 0); i >= 0; i = search.next(s, from)) {
+                    out.append(s, from, i).append(by);
+                    from = i + what.length();
+                }
+                yield from == 0 ? s : out.append(s, from, s.length()).toString();
+            }
+            case "split" -> {
+                String by = arg(a, 0, method);
+                TextSearch search = new TextSearch(in, by);
+                long count = times(s, by, search) + 1;
+                in.reserve(2 * ScriptMemory.list(count) + count * ScriptMemory.text(0) + 2L * s.length());
+                List<Object> parts = new ArrayList<>();
+                if (by.isEmpty()) {
+                    // each character, and what is after the last one: nothing
+                    for (int i = 0; i < s.length(); i++) parts.add(s.substring(i, i + 1));
+                    parts.add("");
+                    yield parts;
+                }
+                int from = 0;
+                for (int i = search.next(s, 0); i >= 0; i = search.next(s, from)) {
+                    parts.add(s.substring(from, i));
+                    from = i + by.length();
+                }
+                parts.add(s.substring(from));
+                yield parts;
+            }
             case "substring" -> {
+                in.reserve(ScriptMemory.text(s.length()));
                 int from = ((Number) a.get(0)).intValue();
                 yield a.size() > 1 ? s.substring(from, ((Number) a.get(1)).intValue()) : s.substring(from);
             }
             default -> throw new RuntimeException("No method " + method + "() on a string at line " + line);
         };
+    }
+
+    /** The characters Java changes the case of at once. */
+    private static final int CASE_PART = 256;
+
+    /**
+     * {@code toLowerCase} or {@code toUpperCase}, part by part. Java moves the rest of a text after each
+     * character that becomes two, and looks for the words of all of it at each sigma, whose lower case
+     * is another at the end of a word: a million of them took it hours. A part ends after a space, so
+     * it ends no word, but one longer than a part.
+     */
+    private static String changeCase(Interpreter in, String s, java.util.function.UnaryOperator<String> change) {
+        if (s.length() <= CASE_PART) return change.apply(s);
+        StringBuilder out = new StringBuilder(s.length());
+        for (int from = 0, to; from < s.length(); from = to) {
+            in.checkCancelled();
+            to = Math.min(s.length(), from + CASE_PART);
+            if (to < s.length()) {
+                int space = to - 1;
+                while (space > from && s.charAt(space) != ' ' && s.charAt(space) != '\n') space--;
+                if (space > from) to = space + 1;
+                else if (Character.isHighSurrogate(s.charAt(to - 1))) to--;
+            }
+            String part = change.apply(s.substring(from, to));
+            in.reserve(2L * Math.max(0, part.length() - (to - from)));
+            out.append(part);
+        }
+        return out.toString();
+    }
+
+    /** How often {@code what} stands in {@code s}: nothing stands around each character. */
+    private static long times(String s, String what, TextSearch search) {
+        if (what.isEmpty()) return s.length() + 1L;
+        long times = 0;
+        for (int i = search.next(s, 0); i >= 0; i = search.next(s, i + what.length())) times++;
+        return times;
     }
 
     private static String arg(List<Object> a, int i, String method) {
@@ -306,25 +438,23 @@ final class Builtins {
         return l;
     }
 
-    private static boolean same(Object a, Object b) {
-        return Interpreter.sameValue(a, b);
-    }
-
-    private static Map<String, String> stringMap(Map<?, ?> m) {
+    private static Map<String, String> stringMap(Interpreter in, Map<?, ?> m) {
+        in.reserve(ScriptMemory.object(m.size()));
         Map<String, String> out = new LinkedHashMap<>();
         m.forEach((k, v) -> {
-            if (v != null) out.put(String.valueOf(k), String.valueOf(v));
+            if (v != null) out.put(in.text(k), in.text(v));
         });
         return out;
     }
 
     private static Path path(Interpreter in, List<ExpressionNode> args, String fn) {
         if (args.isEmpty()) throw new RuntimeException(fn + "(path) needs a path");
-        return in.getContext().file(String.valueOf(in.evaluate(args.get(0))), fn);
+        return in.getContext().file(in.text(in.evaluate(args.get(0))), fn);
     }
 
-    private static String read(Path file) {
+    private static String read(Interpreter in, Path file) {
         try {
+            in.reserve(ScriptMemory.text(Files.size(file)));
             return Files.readString(file);
         } catch (IOException e) {
             throw new RuntimeException("Cannot read " + file + ": " + e.getMessage(), e);
@@ -346,14 +476,23 @@ final class Builtins {
                 };
             }
         }
-        throw new RuntimeException("timeout() takes milliseconds (timeout(40000)) or a duration like \"40s\", not " + v);
+        throw new RuntimeException("timeout() takes milliseconds (timeout(40000)) or a duration like \"40s\", not "
+                + (v == null || v instanceof Number || v instanceof String s && s.length() <= 100 ? v : Interpreter.describe(v)));
     }
 
-    static String encode(String s) {
+    private static String encode(Interpreter in, Object value) {
+        String s = in.text(value);
+        long encoded = 0;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            // a letter or a digit stays; a byte takes three characters, a character three bytes at most
+            encoded += c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' ? 1 : c < 0x80 ? 3 : c < 0x800 ? 6 : 9;
+        }
+        in.reserve(2 * ScriptMemory.text(encoded));
         return URLEncoder.encode(s, StandardCharsets.UTF_8).replace("+", "%20");
     }
 
-    static String queryParam(String url, String name) {
+    private static String queryParam(Interpreter in, String url, String name) {
         String query = url;
         int q = url.indexOf('?');
         if (q >= 0) query = url.substring(q + 1);
@@ -361,7 +500,11 @@ final class Builtins {
         if (query == null) return null;
         int hash = query.indexOf('#');
         if (hash >= 0) query = query.substring(0, hash);
-        for (String pair : query.split("&")) {
+        for (int from = 0, to; from == 0 || from < query.length(); from = to + 1) {
+            in.checkCancelled();
+            to = query.indexOf('&', from);
+            if (to < 0) to = query.length();
+            String pair = query.substring(from, to);
             int eq = pair.indexOf('=');
             String key = URLDecoder.decode(eq >= 0 ? pair.substring(0, eq) : pair, StandardCharsets.UTF_8);
             if (key.equals(name)) {
@@ -401,7 +544,10 @@ final class Builtins {
     }
 
     /** RFC 4180 CSV: rows of string cells; quoted cells may hold commas, quotes ("") and line breaks. */
-    static List<List<String>> csv(String text) {
+    static List<List<String>> csv(Interpreter in, String text) {
+        long cells = 0;
+        for (int i = 0; i < text.length(); i++) if (text.charAt(i) == ',' || text.charAt(i) == '\n' || text.charAt(i) == '\r') cells++;
+        in.reserve(ScriptMemory.text(text.length()) + cells * (ScriptMemory.text(0) + ScriptMemory.list(1)));
         List<List<String>> rows = new ArrayList<>();
         List<String> row = new ArrayList<>();
         StringBuilder cell = new StringBuilder();

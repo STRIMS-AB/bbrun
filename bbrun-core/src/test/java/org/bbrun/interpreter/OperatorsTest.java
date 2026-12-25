@@ -47,6 +47,22 @@ class OperatorsTest {
     }
 
     @Test
+    void minusTimesAndDividedByTakeNumbersOnly() {
+        // They answered null, and the script went on: a line further failed, far from the cause
+        assertEquals("- subtracts numbers, not an object and an object", failure("let without = {\"a\": 1, \"b\": 2} - {\"b\": null}"));
+        assertEquals("- subtracts numbers, not null and long", failure("let body = {}\nreturn body.total - 1"));
+        assertEquals("* multiplies numbers, not string and long", failure("return \"ab\" * 3"));
+        assertEquals("/ divides numbers, not a list and long", failure("return [4] / 2"));
+        assertEquals("- subtracts numbers, not long and string", failure("let n = \"5\"\nreturn -n"), "-n is 0 - n");
+    }
+
+    private static String failure(String script) {
+        ExecutionResult r = run(script);
+        assertFalse(r.isSuccess(), () -> "it gave " + r.value());
+        return r.errorMessage();
+    }
+
+    @Test
     void wholeAndFractionalNumbersAreEqualByValue() {
         passes("""
                 assert 5 == 5.0

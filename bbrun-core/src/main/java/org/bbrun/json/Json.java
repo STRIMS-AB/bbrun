@@ -28,6 +28,11 @@ public final class Json {
         return Reader.parse(text);
     }
 
+    /** As {@link #parse}, telling {@code taking} about how many bytes the values take, before they are made. */
+    public static Object parse(String text, java.util.function.LongConsumer taking) {
+        return Reader.parse(text, taking);
+    }
+
     /** As {@link #parse}, when the text must be an object: null for null, empty or blank text and for {@code null}. */
     @SuppressWarnings("unchecked")
     public static Map<String, Object> parseObject(String text) {

@@ -104,7 +104,7 @@ allowed.
 ### Strings and expressions inside them
 
 Every string fills in its `${expression}`s, wherever it is written: a call's path, a `let`,
-an object's value, a `print`, an assertion's message.
+an object's key or value, a `print`, an assertion's message.
 
 ```bbrun
 let path = "/orders/${order.id}/items"
@@ -186,7 +186,8 @@ Precedence, highest first:
 
 `list + list` is a new list with both, in order: `let seen = seen + [id]` keeps a list
 growing in a loop. `+` adds numbers and joins strings (a string on either side), lists or objects;
-anything else (`[1] + 2`, `null + 1`) fails the script with what it was given.
+anything else (`[1] + 2`, `null + 1`) fails the script with what it was given. `-`, `*` and `/`
+take numbers only, and fail the same way (`{"a": 1} - {"a": null}`, `null - 1`).
 
 #### Merging objects
 

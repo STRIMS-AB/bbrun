@@ -16,15 +16,39 @@ public class ScriptParser {
         return parse(content);
     }
 
+    /** What is wrong with a text: its first errors, each of a length to read. */
+    private static void report(List<String> errors, String error) {
+        if (errors.size() < 20) errors.add(error.length() > 1000 ? error.substring(0, 1000) + "…" : error);
+        else if (errors.size() == 20) errors.add("… and more");
+    }
+
+    /** Reads a text; one nested deeper than the stack goes is refused as any other that cannot be read. */
+    private static <T> T read(java.util.function.Supplier<T> reading) {
+        try {
+            return reading.get();
+        } catch (StackOverflowError e) {
+            Learned.forget();
+            throw new RuntimeException("Script syntax errors:\n  nested too deep: too many brackets, blocks or operators inside each other");
+        } catch (OutOfMemoryError e) {
+            Learned.forget();
+            throw e;
+        }
+    }
+
     /** One expression, as {@code ${...}} holds it inside a string. */
     public static org.bbrun.ast.ExpressionNode parseExpression(String text) {
+        return read(() -> expression(text));
+    }
+
+    private static org.bbrun.ast.ExpressionNode expression(String text) {
         BBRunLexer lexer = new BBRunLexer(CharStreams.fromString(text));
         BBRunParser parser = new BBRunParser(new CommonTokenStream(lexer));
+        Learned.teach(lexer, parser);
         List<String> errors = new ArrayList<>();
         BaseErrorListener errorListener = new BaseErrorListener() {
             @Override
             public void syntaxError(Recognizer<?, ?> recognizer, Object offendingSymbol, int line, int charPositionInLine, String msg, RecognitionException e) {
-                errors.add(msg + reservedWordHint(recognizer, offendingSymbol));
+                report(errors, msg + reservedWordHint(recognizer, offendingSymbol));
             }
         };
         lexer.removeErrorListeners();
@@ -78,7 +102,7 @@ public class ScriptParser {
                 }
                 int close = closingBrace(text, open + 2);
                 if (close < 0) {
-                    errors.add("Line " + token.getLine() + ":" + token.getCharPositionInLine() + " the ${ of " + raw
+                    report(errors, "Line " + token.getLine() + ":" + token.getCharPositionInLine() + " the ${ of " + (raw.length() > 200 ? raw.substring(0, 200) + "…" : raw)
                             + " is not closed: inside \"...\" write the expression's strings in single quotes"
                             + " (\"${env('NAME')}\"), or write \\${ for the text ${");
                     break;
@@ -110,16 +134,21 @@ public class ScriptParser {
     }
 
     public static ScriptNode parse(String scriptContent) {
+        return read(() -> script(scriptContent));
+    }
+
+    private static ScriptNode script(String scriptContent) {
         CharStream stream = CharStreams.fromString(scriptContent);
         BBRunLexer lexer = new BBRunLexer(stream);
         CommonTokenStream tokens = new CommonTokenStream(lexer);
         BBRunParser parser = new BBRunParser(tokens);
+        Learned.teach(lexer, parser);
 
         List<String> errors = new ArrayList<>();
         BaseErrorListener errorListener = new BaseErrorListener() {
             @Override
             public void syntaxError(Recognizer<?, ?> recognizer, Object offendingSymbol, int line, int charPositionInLine, String msg, RecognitionException e) {
-                errors.add("Line " + line + ":" + charPositionInLine + " " + msg + reservedWordHint(recognizer, offendingSymbol));
+                report(errors, "Line " + line + ":" + charPositionInLine + " " + msg + reservedWordHint(recognizer, offendingSymbol));
             }
         };
 
